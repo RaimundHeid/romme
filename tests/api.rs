@@ -1253,7 +1253,7 @@ async fn failed_check_restores_the_turn_start_state_and_returns_wrong_tiles() {
 }
 
 #[tokio::test]
-async fn check_without_an_initial_meld_is_rejected() {
+async fn check_without_a_tile_draws_for_an_unmelded_player() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap().to_owned();
@@ -1271,12 +1271,20 @@ async fn check_without_an_initial_meld_is_rejected() {
 
     let (status, checked) = check_turn(&app, &session_id, current).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(checked["valid"], false);
-    assert_eq!(checked["reason"], "initialMeld");
+    assert_eq!(checked["valid"], true);
+    assert_eq!(checked["noPlay"], true);
+    assert!(checked["drawnTile"]["id"].as_str().is_some());
     assert_eq!(
         checked["state"]["round"]["rack"].as_array().unwrap().len(),
-        14
+        15
     );
+    assert_eq!(checked["state"]["round"]["poolTileCount"], 77);
+    assert_eq!(checked["state"]["round"]["isCurrentPlayer"], false);
+    assert_ne!(
+        checked["state"]["round"]["currentPlayerId"],
+        current.to_string()
+    );
+    assert_eq!(checked["state"]["round"]["table"], json!([]));
 }
 
 #[tokio::test]

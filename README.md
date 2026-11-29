@@ -81,14 +81,18 @@ binary.
    30-point initial meld. A player's first meld must be built from their own rack tiles
    and cannot use tiles already on the table. Invalid turns restore the turn-start table
    and rack and briefly highlight the wrong tiles. A valid turn passes to the next
-   player and starts their clock.
+   player and starts their clock. If no new tile from the rack reached the table, the
+   turn-start state is restored, one pool tile is drawn when available, and the turn
+   passes; the pool being empty only skips the draw.
 9. The **+** button above the check button restores the turn-start state, draws one random
    pool tile into the player's rack, and passes the turn. It works without playing a tile
    and after a failed check. The button is disabled when the pool is empty.
 10. When a valid check leaves a player with no tiles, the round ends. Every opponent's
     rack value is subtracted from that opponent's score, and the winner receives the sum
-    of all opponents' racks. A Joker left on a rack counts 30 points. The winner overlay
-    and player cards show the final scores.
+    of all opponents' racks. A Joker left on a rack counts 30 points. A round-summary
+    popup above the rack shows the winner and final scores without covering the player
+    cards, rack, sort buttons, pool, draw, or check controls. Player cards also show the
+    scores.
 11. Players registering after the deal do not join the current round; they see a waiting
     screen and will be included in the next round. Before a round starts, registration is
     capped at four players.
@@ -207,7 +211,9 @@ restores the turn-start table and rack, appends one tile from the pool to the cu
 player's rack, and advances the turn; an empty pool returns `409` with code
 `poolEmpty`. A valid check by a player with an empty rack ends the round and applies
 scoring: each opponent loses the value of their remaining rack, and the winner gains the
-sum of all opponents' racks. A Joker left on a rack counts 30 points. The session keeps
+sum of all opponents' racks. A Joker left on a rack counts 30 points. A check with no new
+rack tile on the table restores the turn-start state, draws one tile when the pool is
+not empty, and passes; the response includes `noPlay` and `drawnTile`. The session keeps
 the randomized player order; the next round's starting player is the next position in
 that order.
 
@@ -224,9 +230,9 @@ the 14-tile deal and unique tile distribution, private rack visibility, random s
 player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
 meld and Joker validation (including 12-13-Joker runs and mixed colours), randomized
 turn order and next-round starter rotation, automatic splitting of runs at valid
-boundaries, turn passing, drawing (including without a move, after a failed check, and
-from an empty pool), round-end scoring including Joker values, removal during a round,
-round cancellation, QR
+boundaries, turn passing, no-play checks that draw from the pool, drawing (including
+without a move, after a failed check, and from an empty pool), round-end scoring
+including Joker values, removal during a round, round cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout

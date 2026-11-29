@@ -616,6 +616,18 @@ impl Session {
         Ok(())
     }
 
+    fn draw_pool_tile(&mut self, client_id: Uuid) -> Option<Tile> {
+        let tile = self.round.as_mut()?.pool.pop()?;
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == client_id)
+        {
+            client.rack.push(tile.clone());
+        }
+        Some(tile)
+    }
+
     /// Restore the turn-start state, draw one tile from the pool into the
     /// player's rack, and pass the turn. Drawing is available even when the
     /// player did not place a tile or after a failed check.
@@ -739,6 +751,36 @@ impl Session {
             .filter(|tile_id| !rack_ids.contains(*tile_id))
             .cloned()
             .collect::<HashSet<_>>();
+        if new_tile_ids.is_empty() {
+            if rack.is_empty() && table_valid && has_initial_meld {
+                self.finish_round(client_id);
+                return Ok(CheckResult {
+                    valid: true,
+                    reason: None,
+                    invalid_tile_ids: Vec::new(),
+                    no_play: false,
+                    drawn_tile: None,
+                });
+            }
+
+            // No new rack tile reached the table: restore the turn-start
+            // state, draw as a penalty when possible, and pass the turn.
+            self.restore_turn_start(client_id)?;
+            let drawn_tile = self.draw_pool_tile(client_id);
+            if self.advance_turn().is_none() {
+                return Err(ApiError::conflict(
+                    "The next player could not be determined.",
+                ));
+            }
+            return Ok(CheckResult {
+                valid: true,
+                reason: None,
+                invalid_tile_ids: Vec::new(),
+                no_play: true,
+                drawn_tile,
+            });
+        }
+
         let table_snapshot_ids = table_snapshot
             .iter()
             .flatten()
@@ -804,6 +846,8 @@ impl Session {
                     CheckReason::InvalidTable
                 }),
                 invalid_tile_ids,
+                no_play: false,
+                drawn_tile: None,
             });
         }
 
@@ -821,6 +865,8 @@ impl Session {
                 valid: true,
                 reason: None,
                 invalid_tile_ids: Vec::new(),
+                no_play: false,
+                drawn_tile: None,
             });
         }
 
@@ -834,6 +880,8 @@ impl Session {
             valid: true,
             reason: None,
             invalid_tile_ids: Vec::new(),
+            no_play: false,
+            drawn_tile: None,
         })
     }
 
@@ -1341,6 +1389,8 @@ struct CheckTurnResponse {
     valid: bool,
     reason: Option<CheckReason>,
     invalid_tile_ids: Vec<String>,
+    no_play: bool,
+    drawn_tile: Option<Tile>,
     state: ClientStateResponse,
 }
 
@@ -1400,6 +1450,8 @@ struct CheckResult {
     valid: bool,
     reason: Option<CheckReason>,
     invalid_tile_ids: Vec<String>,
+    no_play: bool,
+    drawn_tile: Option<Tile>,
 }
 
 #[derive(Debug)]
@@ -1948,6 +2000,8 @@ async fn check_turn(
         valid: result.valid,
         reason: result.reason,
         invalid_tile_ids: result.invalid_tile_ids,
+        no_play: result.no_play,
+        drawn_tile: result.drawn_tile,
         state,
     }))
 }
@@ -2490,13 +2544,9 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_table_does_not_end_the_round() {
-        let table = vec![vec![
-            number("4r", TileColor::Red, 4),
-            number("5r", TileColor::Red, 5),
-        ]];
-        let rack_b = vec![number("7b", TileColor::Blue, 7)];
-        let (mut session, player_a, player_b) = test_session(Vec::new(), rack_b, table);
+    fn an_invalid_play_does_not_end_the_round() {
+        let rack_a = vec![number("7b", TileColor::Blue, 7)];
+        let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
         session
             .clients
             .iter_mut()
@@ -2504,11 +2554,59 @@ mod tests {
             .unwrap()
             .has_initial_meld = true;
 
+        session
+            .apply_move(player_a, vec![vec!["7b".to_owned()]], Vec::new())
+            .unwrap();
+
         let result = session.check_turn(player_a).unwrap();
         assert!(!result.valid);
+        assert_eq!(result.reason, Some(CheckReason::InvalidTable));
+        assert!(!result.no_play);
+        assert!(result.drawn_tile.is_none());
         assert!(session.round.as_ref().unwrap().winner_id.is_none());
         assert_eq!(session.client(player_a).unwrap().score, 0);
         assert_eq!(session.client(player_b).unwrap().score, 0);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+    }
+
+    #[test]
+    fn a_check_without_a_new_tile_draws_and_passes() {
+        let rack_a = vec![number("9r", TileColor::Red, 9)];
+        let rack_b = vec![number("8b", TileColor::Blue, 8)];
+        let (mut session, player_a, player_b) = test_session(rack_a, rack_b, Vec::new());
+        session
+            .clients
+            .iter_mut()
+            .find(|client| client.id == player_a)
+            .unwrap()
+            .has_initial_meld = true;
+        let drawn = number("10b", TileColor::Blue, 10);
+        session.round.as_mut().unwrap().pool = vec![drawn.clone()];
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(result.valid);
+        assert!(result.no_play);
+        assert_eq!(result.drawn_tile, Some(drawn));
+        assert!(session.round.as_ref().unwrap().pool.is_empty());
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        let rack = &session.client(player_a).unwrap().rack;
+        assert_eq!(rack.len(), 2);
+        assert!(rack.iter().any(|tile| tile.id() == "10b"));
+        assert!(session.round.as_ref().unwrap().winner_id.is_none());
+    }
+
+    #[test]
+    fn a_check_without_a_new_tile_passes_when_the_pool_is_empty() {
+        let rack_a = vec![number("9r", TileColor::Red, 9)];
+        let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
+        session.round.as_mut().unwrap().pool.clear();
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(result.valid);
+        assert!(result.no_play);
+        assert!(result.drawn_tile.is_none());
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        assert_eq!(session.client(player_a).unwrap().rack.len(), 1);
     }
 
     #[test]

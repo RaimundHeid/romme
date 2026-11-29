@@ -2076,6 +2076,13 @@
             <div class="table-watermark" aria-hidden="true">Romme</div>
             <div class="table-hint" id="table-hint" hidden></div>
             <div class="table-sets" id="table-sets"></div>
+            <div class="round-summary" id="round-summary" role="status" hidden>
+              <span class="round-summary-icon" id="round-summary-icon" aria-hidden="true"></span>
+              <p class="round-summary-kicker" id="round-summary-kicker"></p>
+              <h2 id="round-summary-title"></h2>
+              <p class="round-summary-copy" id="round-summary-copy"></p>
+              <div class="game-final-scores" id="round-summary-scores" hidden></div>
+            </div>
           </section>
 
           <aside class="action-rail" aria-label="${t("game.actionsAria")}">
@@ -2185,6 +2192,12 @@
       tableArea: document.getElementById("table-area"),
       tableSets: document.getElementById("table-sets"),
       tableHint: document.getElementById("table-hint"),
+      roundSummary: document.getElementById("round-summary"),
+      roundSummaryIcon: document.getElementById("round-summary-icon"),
+      roundSummaryKicker: document.getElementById("round-summary-kicker"),
+      roundSummaryTitle: document.getElementById("round-summary-title"),
+      roundSummaryCopy: document.getElementById("round-summary-copy"),
+      roundSummaryScores: document.getElementById("round-summary-scores"),
       rack: document.getElementById("rack"),
       rackArea: document.getElementById("rack-area"),
       gameRoundChip: document.getElementById("game-round-chip"),
@@ -2249,6 +2262,26 @@
       }
     };
 
+    function renderFinalScores(container, scores) {
+      container.replaceChildren();
+      container.hidden = !scores?.length;
+      if (!scores?.length) return;
+
+      container.append(
+        ...scores.map((entry) => {
+          const row = document.createElement("div");
+          row.className = "game-final-score";
+          if (entry.isWinner) row.classList.add("is-winner");
+          const name = document.createElement("span");
+          name.textContent = entry.name;
+          const value = document.createElement("strong");
+          value.textContent = formatScore(entry.score);
+          row.append(name, value);
+          return row;
+        }),
+      );
+    }
+
     function showGameOverlay({
       kicker,
       title,
@@ -2263,23 +2296,7 @@
       refs.overlayKicker.textContent = kicker;
       refs.overlayTitle.textContent = title;
       refs.overlayCopy.textContent = copy;
-      refs.overlayScores.replaceChildren();
-      refs.overlayScores.hidden = !scores?.length;
-      if (scores?.length) {
-        refs.overlayScores.append(
-          ...scores.map((entry) => {
-            const row = document.createElement("div");
-            row.className = "game-final-score";
-            if (entry.isWinner) row.classList.add("is-winner");
-            const name = document.createElement("span");
-            name.textContent = entry.name;
-            const value = document.createElement("strong");
-            value.textContent = formatScore(entry.score);
-            row.append(name, value);
-            return row;
-          }),
-        );
-      }
+      renderFinalScores(refs.overlayScores, scores);
     }
 
     function hideGameOverlay() {
@@ -2287,6 +2304,21 @@
       refs.overlay.classList.remove("is-loading");
       refs.overlayScores.replaceChildren();
       refs.overlayScores.hidden = true;
+    }
+
+    function showRoundSummary({ title, copy, scores }) {
+      refs.roundSummary.hidden = false;
+      refs.roundSummaryIcon.innerHTML = ICONS.trophy;
+      refs.roundSummaryKicker.textContent = t("game.roundCompleteKicker");
+      refs.roundSummaryTitle.textContent = title;
+      refs.roundSummaryCopy.textContent = copy;
+      renderFinalScores(refs.roundSummaryScores, scores);
+    }
+
+    function hideRoundSummary() {
+      refs.roundSummary.hidden = true;
+      refs.roundSummaryScores.replaceChildren();
+      refs.roundSummaryScores.hidden = true;
     }
 
     function updateClockText() {
@@ -3172,6 +3204,21 @@
               }),
               "success",
             );
+          } else if (result.noPlay) {
+            showToast(
+              t(
+                result.drawnTile
+                  ? "game.noPlayDrew"
+                  : "game.noPlayPoolEmpty",
+                {
+                  tile: result.drawnTile
+                    ? tileLabel(result.drawnTile)
+                    : "",
+                  name: result.state.round?.currentPlayerName ?? "",
+                },
+              ),
+              "info",
+            );
           } else {
             showToast(
               t("game.turnPassed", {
@@ -3278,31 +3325,32 @@
     function updateOverlay() {
       const round = data?.round;
 
-      if (!round) {
-        showGameOverlay({
-          kicker: t("game.waitingKicker"),
-          title: t("game.waitingHostTitle"),
-          copy: t("game.waitingHostCopy"),
-          icon: ICONS.clock,
-        });
-        return;
-      }
-
-      if (round.finished) {
-        showGameOverlay({
-          kicker: t("game.roundCompleteKicker"),
+      if (round?.finished) {
+        hideGameOverlay();
+        showRoundSummary({
           title: t("game.roundWinnerTitle", {
             name: round.winnerName ?? round.currentPlayerName,
           }),
           copy: t("game.roundWinnerCopy", {
             gain: round.winnerGain,
           }),
-          icon: ICONS.trophy,
           scores: (data.players ?? []).map((player) => ({
             name: player.name,
             score: player.score,
             isWinner: player.isWinner,
           })),
+        });
+        return;
+      }
+
+      hideRoundSummary();
+
+      if (!round) {
+        showGameOverlay({
+          kicker: t("game.waitingKicker"),
+          title: t("game.waitingHostTitle"),
+          copy: t("game.waitingHostCopy"),
+          icon: ICONS.clock,
         });
         return;
       }

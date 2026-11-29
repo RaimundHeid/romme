@@ -154,10 +154,16 @@ a Joker left on a rack counts as 30 points.
   if the player has not melded yet, the 30-point initial-meld rule. An unmelded player's
   first meld must be formed from tiles on their own rack; it cannot use tiles that were
   already on the table. When a Joker can represent more than one tile, the validator
-  uses a valid interpretation that gives the set its highest value. On failure the
-  turn-start table and rack are restored and the wrongly placed tiles are briefly
-  highlighted. On success the turn passes to the next player in the session's turn
-  order and that player's clock starts.
+  uses a valid interpretation that gives the set its highest value. On an invalid
+  attempted play the turn-start table and rack are restored and the wrongly placed tiles
+  are briefly highlighted. On success the turn passes to the next player in the
+  session's turn order and that player's clock starts.
+- If a valid check has **no new tile from the rack on the table**, the turn-start state
+  is restored, one tile is drawn from the pool when available, and the turn passes. This
+  includes pressing check without moving anything, rearranging the table without adding
+  a tile, and attempting to pass before the initial meld. If the pool is empty the turn
+  still passes without a draw. A player with an empty rack, a valid table, and a
+  completed initial meld wins instead of drawing.
 - The **+** button above the check button draws exactly one random tile from the pool
   into the current player's rack and then passes the turn. Before drawing, the table and
   rack are restored to the turn-start state, so drawing also works without placing a
@@ -166,8 +172,9 @@ a Joker left on a rack counts as 30 points.
 - A valid check by a player whose rack is empty ends the round. Each opponent's rack
   value is subtracted from that opponent's score; the winner's score is increased by the
   total of all opponents' racks. Numbered tiles count their face value and a Joker
-  counts 30. The result is shown as a winner overlay with the final scores, and the
-  player cards display the updated scores.
+  counts 30. The result is shown as a round-summary popup above the rack (inside the
+  table column), so player cards, rack, sort buttons, pool, draw, and check controls are
+  not covered. Player cards display the updated scores.
 - Deliberately not implemented yet: time limits and the admin flow for starting
   subsequent rounds. The random turn order and next-round starter position are already
   retained for when that flow is added.
@@ -199,8 +206,9 @@ The following describes the finished client interface so later steps stay consis
   fit, and only shrink when the table is too crowded for any arrangement.
 - A table row can be split by inserting a tile in the middle or removing a middle tile,
   provided every resulting set is valid and has at least three tiles.
-- When the round ends, a winner overlay shows the winner, the winner's gain, and every
-  player's final score. Player cards also show the current score.
+- When the round ends, a round-summary popup above the rack shows the winner, the
+  winner's gain, and every player's final score without covering the surrounding
+  controls. Player cards also show the current score.
 
 ## Technical conventions
 
