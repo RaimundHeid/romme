@@ -1,0 +1,652 @@
+use axum::{
+    Router,
+    body::Body,
+    http::{Method, Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use romme::{AppState, app as build_app};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ADMIN_PASSWORD: &str = "Pb96wMZj";
+
+fn test_app() -> Router {
+    build_app(AppState::with_admin_password(
+        Some("https://romme.example".to_owned()),
+        ADMIN_PASSWORD,
+    ))
+}
+
+fn test_app_over_plain_http() -> Router {
+    build_app(AppState::with_admin_password(
+        Some("http://localhost:3000".to_owned()),
+        ADMIN_PASSWORD,
+    ))
+}
+
+async fn send_request(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    cookie: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes.to_vec())
+}
+
+async fn login_cookie(app: &Router) -> String {
+    let (status, headers, _) = send_request(
+        app,
+        Method::POST,
+        "/api/admin/login",
+        Some(json!({ "password": ADMIN_PASSWORD })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    headers
+        .get(header::SET_COOKIE)
+        .expect("login should set a cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn request(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let cookie = if uri.starts_with("/api/admin/") && uri != "/api/admin/login" {
+        Some(login_cookie(app).await)
+    } else {
+        None
+    };
+    send_request(app, method, uri, body, cookie.as_deref()).await
+}
+
+async fn request_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let (status, _, bytes) = request(app, method, uri, body).await;
+    let json = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("response should be JSON")
+    };
+    (status, json)
+}
+
+async fn start_session(app: &Router) -> Value {
+    let (status, json) = request_json(app, Method::POST, "/api/admin/session", None).await;
+    assert_eq!(status, StatusCode::OK);
+    json["session"].clone()
+}
+
+async fn admin_session(app: &Router) -> Value {
+    let (status, json) = request_json(app, Method::GET, "/api/admin/session", None).await;
+    assert_eq!(status, StatusCode::OK);
+    json
+}
+
+fn registration_body(session_id: &str, client_id: Uuid, name: &str) -> Value {
+    json!({
+        "sessionId": session_id,
+        "clientId": client_id,
+        "name": name,
+    })
+}
+
+async fn register_player(app: &Router, session_id: &str, name: &str) -> Uuid {
+    let client_id = Uuid::new_v4();
+    let (status, registration) = request_json(
+        app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(session_id, client_id, name)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(registration["name"], name);
+    client_id
+}
+
+#[tokio::test]
+async fn starts_without_an_active_session() {
+    let app = test_app();
+    let (status, json) = request_json(&app, Method::GET, "/api/admin/session", None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["session"], Value::Null);
+}
+
+#[tokio::test]
+async fn admin_auth_reports_whether_the_request_is_authenticated() {
+    let app = test_app();
+
+    let (status, _, bytes) = send_request(&app, Method::GET, "/api/admin/auth", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["authenticated"], false);
+
+    let cookie = login_cookie(&app).await;
+    let (status, _, bytes) =
+        send_request(&app, Method::GET, "/api/admin/auth", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["authenticated"], true);
+}
+
+#[tokio::test]
+async fn admin_routes_require_authentication() {
+    let app = test_app();
+
+    for (method, uri) in [
+        (Method::GET, "/api/admin/session"),
+        (Method::POST, "/api/admin/session"),
+        (Method::GET, "/api/admin/session/qr.svg"),
+        (
+            Method::DELETE,
+            "/api/admin/session/clients/00000000-0000-0000-0000-000000000000",
+        ),
+    ] {
+        let (status, _, _) = send_request(&app, method, uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn admin_login_rejects_a_wrong_password() {
+    let app = test_app();
+    let (status, headers, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/admin/login",
+        Some(json!({ "password": "not-the-password" })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(headers.get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn repeated_failed_logins_are_rate_limited() {
+    let app = test_app();
+
+    for _ in 0..4 {
+        let (status, _, _) = send_request(
+            &app,
+            Method::POST,
+            "/api/admin/login",
+            Some(json!({ "password": "wrong" })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    // The fifth failure hits the limit and is itself rejected with 429.
+    let (status, _, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/admin/login",
+        Some(json!({ "password": "wrong" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    // The correct password does not bypass the window once it is blocked.
+    let (status, _, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/admin/login",
+        Some(json!({ "password": ADMIN_PASSWORD })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn login_sets_a_hardened_cookie_over_https() {
+    let app = test_app();
+    let (status, headers, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/admin/login",
+        Some(json!({ "password": ADMIN_PASSWORD })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(cookie.contains("romme_admin="));
+    assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("SameSite=Strict"));
+    assert!(cookie.contains("Secure"));
+    assert!(cookie.contains("Max-Age=28800"));
+}
+
+#[tokio::test]
+async fn login_cookie_is_not_secure_over_plain_http() {
+    let app = test_app_over_plain_http();
+    let (status, headers, _) = send_request(
+        &app,
+        Method::POST,
+        "/api/admin/login",
+        Some(json!({ "password": ADMIN_PASSWORD })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let cookie = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(!cookie.contains("Secure"));
+}
+
+#[tokio::test]
+async fn starts_a_session_and_returns_the_public_registration_link() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+
+    assert!(Uuid::parse_str(session_id).is_ok());
+    assert!(session["createdAt"].as_u64().unwrap() > 0);
+    assert_eq!(
+        session["registerUrl"],
+        format!("https://romme.example/client/register?session={session_id}")
+    );
+    assert_eq!(session["qrUrl"], "/api/admin/session/qr.svg");
+    assert_eq!(session["clients"], json!([]));
+
+    let (status, headers, svg) =
+        request(&app, Method::GET, "/api/admin/session/qr.svg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/svg+xml");
+    assert!(String::from_utf8_lossy(&svg).contains("<svg"));
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+}
+
+#[tokio::test]
+async fn rebuilding_a_session_deletes_the_previous_session_and_its_players() {
+    let app = test_app();
+    let first = start_session(&app).await;
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    register_player(&app, &first_id, "Ada").await;
+
+    let (status, created) = request_json(&app, Method::POST, "/api/admin/session", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["terminatedSessionId"], first_id);
+    assert_eq!(created["session"]["clients"], json!([]));
+
+    let second_id = created["session"]["id"].as_str().unwrap();
+    assert_ne!(second_id, first_id);
+    assert_eq!(
+        created["session"]["registerUrl"],
+        format!("https://romme.example/client/register?session={second_id}")
+    );
+
+    // The old registration URL no longer validates or accepts players.
+    let (status, json) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/register/session/{first_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["code"], "sessionEnded");
+
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(&first_id, Uuid::new_v4(), "Grace")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // The new session starts empty.
+    assert_eq!(admin_session(&app).await["session"]["clients"], json!([]));
+}
+
+#[tokio::test]
+async fn registers_a_client_and_lists_name_uuid_and_score_for_the_admin() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+    let client_id = Uuid::new_v4();
+
+    let (status, registration) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(
+            session_id,
+            client_id,
+            "  Ada   Lovelace ",
+        )),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(registration["name"], "Ada Lovelace");
+    assert_eq!(registration["clientId"], client_id.to_string());
+    assert_eq!(registration["score"], 0);
+    assert_eq!(registration["greeting"], "Welcome, Ada Lovelace!");
+    assert!(
+        registration["message"]
+            .as_str()
+            .unwrap()
+            .contains("registered")
+    );
+
+    let admin_session = admin_session(&app).await;
+    let clients = admin_session["session"]["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0]["name"], "Ada Lovelace");
+    assert_eq!(clients[0]["uuid"], client_id.to_string());
+    assert_eq!(clients[0]["score"], 0);
+}
+
+#[tokio::test]
+async fn rejects_duplicate_client_registrations() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+    let client_id = Uuid::new_v4();
+
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(session_id, client_id, "Ada")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(session_id, client_id, "Ada again")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn rejects_registration_without_an_active_session() {
+    let app = test_app();
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(
+            &Uuid::new_v4().to_string(),
+            Uuid::new_v4(),
+            "Ada",
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn validates_only_the_active_registration_session() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+
+    let (status, json) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/register/session/{session_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["valid"], true);
+
+    let (status, _) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/register/session/{}", Uuid::new_v4()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_can_remove_a_client_from_the_session() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    let grace = register_player(&app, &session_id, "Grace").await;
+
+    let (status, removed) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/session/clients/{ada}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed["removedClientId"], ada.to_string());
+
+    let admin_session = admin_session(&app).await;
+    let clients = admin_session["session"]["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0]["uuid"], grace.to_string());
+
+    let (status, _) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/session/clients/{ada}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The removed device can no longer validate its registration, while the
+    // still-active session itself remains valid.
+    let (status, json) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/register/session/{session_id}?clientId={ada}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["code"], "clientRemoved");
+
+    let (status, _) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/register/session/{session_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn removing_a_client_without_a_session_is_not_found() {
+    let app = test_app();
+    let (status, _) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/session/clients/{}", Uuid::new_v4()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn validates_player_names() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+
+    for name in ["", "   ", "\t\n"] {
+        let (status, _) = request_json(
+            &app,
+            Method::POST,
+            "/api/register",
+            Some(registration_body(session_id, Uuid::new_v4(), name)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "name {name:?}");
+    }
+
+    let too_long = "a".repeat(81);
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(session_id, Uuid::new_v4(), &too_long)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The maximum length is accepted.
+    let longest = "b".repeat(80);
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(session_id, Uuid::new_v4(), &longest)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn serves_the_spa_and_both_language_catalogs() {
+    let app = test_app();
+
+    let (status, headers, body) = send_request(&app, Method::GET, "/admin", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("Romme"));
+    assert!(html.contains("/assets/app.js"));
+    assert!(html.contains("/assets/i18n.js"));
+
+    let (status, headers, _) =
+        send_request(&app, Method::GET, "/client/register", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+
+    let (status, _, body) = send_request(&app, Method::GET, "/assets/app.js", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let app_js = String::from_utf8_lossy(&body);
+    assert!(app_js.contains("mountAdmin"));
+    assert!(app_js.contains("mountRegister"));
+
+    let (status, _, body) = send_request(&app, Method::GET, "/assets/i18n.js", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let i18n = String::from_utf8_lossy(&body);
+    assert!(i18n.contains("ROMME_I18N"));
+    assert!(i18n.contains("admin.startNew"));
+    assert!(i18n.contains("Willkommen"));
+
+    let (status, headers, body) =
+        send_request(&app, Method::GET, "/assets/styles.css", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/css; charset=utf-8"
+    );
+    assert!(String::from_utf8_lossy(&body).contains("--coral"));
+
+    let (status, headers, _) = send_request(&app, Method::GET, "/favicon.svg", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/svg+xml");
+}
+
+#[tokio::test]
+async fn redirects_the_root_to_the_admin_page_and_404s_unknown_paths() {
+    let app = test_app();
+
+    let (status, headers, _) = send_request(&app, Method::GET, "/", None, None).await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/admin");
+
+    let (status, headers, body) = send_request(&app, Method::GET, "/nope", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert!(String::from_utf8_lossy(&body).contains("Romme"));
+
+    // Unknown API paths keep the JSON error contract.
+    let (status, _, body) = send_request(&app, Method::GET, "/api/nope", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(String::from_utf8_lossy(&body).contains("Not found"));
+}
+
+#[tokio::test]
+async fn applies_security_headers_and_disables_api_caching() {
+    let app = test_app();
+    let (status, headers, _) =
+        send_request(&app, Method::GET, "/api/admin/session", None, None).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert!(
+        headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("default-src 'self'")
+    );
+    assert_eq!(
+        headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert_eq!(headers.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+    assert_eq!(headers.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
+}

@@ -1,0 +1,12 @@
+.git
+.gitignore
+.github
+target
+.cargo-home
+.artifacts
+.env
+.env.*
+.DS_Store
+tests
+README.md
+AGENTS.md

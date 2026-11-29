@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Romme</title>
+    <meta
+      name="description"
+      content="Romme live session control: start a session, invite players with a QR code, and watch the roster arrive."
+    />
+    <meta name="theme-color" content="#f5f0e6" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script src="/assets/i18n.js" defer></script>
+    <script src="/assets/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" id="skip-link" href="#main">Skip to content</a>
+    <div id="app">
+      <div class="boot-screen" role="status">
+        <span class="boot-mark" aria-hidden="true">R</span>
+        <span class="boot-copy">Romme</span>
+      </div>
+    </div>
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <noscript>
+      <div class="noscript">JavaScript is required. / JavaScript wird benötigt.</div>
+    </noscript>
+  </body>
+</html>

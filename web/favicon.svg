@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Romme">
+  <rect width="64" height="64" rx="17" fill="#152426"/>
+  <rect x="11" y="11" width="42" height="42" rx="9" fill="#fffdf8"/>
+  <path d="M24 45V20h9.5a8 8 0 0 1 0 16H24m9.5 0L41 45" fill="none" stroke="#152426" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="51" cy="15" r="6" fill="#ef5b37"/>
+</svg>
