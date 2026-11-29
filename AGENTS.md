@@ -161,6 +161,12 @@ The following describes the finished client interface so later steps stay consis
   `web/i18n.js` so the GUI never displays untranslated server text.
 - The UI must remain usable with touch only: no hover-only controls, no drag-only
   interactions, and controls with comfortable touch targets.
+- Player registration is **tab-scoped** (`sessionStorage`) so several players can be
+  tested in one browser instance. Each new tab using the invite link becomes a separate
+  client. The language choice remains in `localStorage`; the rack order is stored per
+  session and client. The first tab that opens an older `localStorage` registration
+  claims it and moves it into that tab. Duplicating a registered tab copies its
+  session and therefore represents the same player, so use a fresh tab per player.
 
 ## Agent rules
 

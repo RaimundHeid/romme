@@ -71,6 +71,21 @@ binary.
    a new session also deletes the previous session and every registration belonging to
    it, so old QR codes and links stop working.
 
+## Local multi-player testing
+
+Player registration is stored per browser **tab**, so several clients can run in one
+Chrome instance without overwriting each other. Open `/admin` in one tab, start a
+session, and open the registration link in a *fresh* tab for each player. Every tab
+generates its own client UUID and keeps its registration across reloads in that tab.
+
+The language choice is shared across the browser profile. Rack order is stored per
+session and client, so sorting one player's rack never affects another player's. Use
+"Open link in new tab" rather than duplicating an already registered tab: Chrome copies
+a duplicated tab's session storage, which would make it the same player.
+
+Closing a player's tab ends that tab's local registration; re-open the invite link to
+check in again. The admin can remove the abandoned roster entry.
+
 ## Languages
 
 The interface is fully available in English and German. Admin and client pages show an

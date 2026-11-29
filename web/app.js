@@ -1497,14 +1497,38 @@
     render();
   }
 
-  function loadRegistration(sessionId) {
+  function readRegistrationValue(storageName) {
     try {
-      const raw = window.localStorage.getItem(REGISTRATION_KEY);
-      if (!raw) return null;
+      return window[storageName].getItem(REGISTRATION_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeRegistrationValue(storageName, value) {
+    try {
+      window[storageName].setItem(REGISTRATION_KEY, value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function removeRegistrationValue(storageName) {
+    try {
+      window[storageName].removeItem(REGISTRATION_KEY);
+    } catch {
+      // Nothing else to do.
+    }
+  }
+
+  function parseRegistration(raw) {
+    if (!raw) return null;
+    try {
       const saved = JSON.parse(raw);
       if (
         saved &&
-        saved.sessionId === sessionId &&
+        isUuid(saved.sessionId) &&
         isUuid(saved.clientId) &&
         typeof saved.name === "string"
       ) {
@@ -1516,20 +1540,53 @@
     return null;
   }
 
+  /**
+   * A registration belongs to one browser tab, not the whole browser profile.
+   * That lets several players be tested side by side in one Chrome instance.
+   * Older builds stored the registration in localStorage; the first tab that
+   * opens claims that entry and moves it into its tab-scoped sessionStorage.
+   */
+  function loadRegistration(sessionId) {
+    const tabRegistration = parseRegistration(
+      readRegistrationValue("sessionStorage"),
+    );
+
+    if (tabRegistration) {
+      if (tabRegistration.sessionId !== sessionId) {
+        return null;
+      }
+      // Remove the pre-multi-tab shared copy once a tab has its own.
+      removeRegistrationValue("localStorage");
+      return tabRegistration;
+    }
+
+    const legacyRegistration = parseRegistration(
+      readRegistrationValue("localStorage"),
+    );
+    if (!legacyRegistration || legacyRegistration.sessionId !== sessionId) {
+      return null;
+    }
+
+    if (writeRegistrationValue("sessionStorage", JSON.stringify(legacyRegistration))) {
+      removeRegistrationValue("localStorage");
+    }
+    return legacyRegistration;
+  }
+
   function saveRegistration(registration) {
-    try {
-      window.localStorage.setItem(REGISTRATION_KEY, JSON.stringify(registration));
-    } catch {
-      // Registration still succeeded; only the local restore hint is lost.
+    const serialized = JSON.stringify(registration);
+    if (writeRegistrationValue("sessionStorage", serialized)) {
+      removeRegistrationValue("localStorage");
+    } else {
+      // sessionStorage can be unavailable (for example, hardened browser
+      // settings); keep the old single-player fallback working.
+      writeRegistrationValue("localStorage", serialized);
     }
   }
 
   function clearRegistration() {
-    try {
-      window.localStorage.removeItem(REGISTRATION_KEY);
-    } catch {
-      // Nothing else to do.
-    }
+    removeRegistrationValue("sessionStorage");
+    removeRegistrationValue("localStorage");
   }
 
   function mountRegister() {
