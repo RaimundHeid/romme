@@ -58,19 +58,22 @@ binary.
    shuffles the complete 106-tile set (104 numbered tiles and 2 Jokers), deals 14 tiles
    to each player, and keeps the rest in the pool. The first player is chosen at random;
    later players follow in registration order.
-6. Each player moves to `/client/game`, where all players appear on the left with the
-   client's own player at the bottom. The current turn is marked by a clock counting
-   seconds upward in the centre of that player's avatar; there is no time limit. The
-   player's 14 tiles sit in a black two-row rack at the bottom centre, between the player
-   avatar and the check control. Tiles stack from the upper left and continue on the
-   lower left after seven, so the deal is 7 + 7. The tray keeps its two rows and height
-   even when few tiles remain. **789** sorts runs by colour and **777** sorts groups by
-   number; the chosen order is remembered locally.
+6. Each player moves to `/client/game`, where all player avatars are stacked directly on
+   top of each other at the lower left, with the client's own player at the bottom. The
+   current turn is marked by a clock counting seconds upward in the centre of that
+   player's avatar; there is no time limit. The sort buttons sit between the player's own
+   avatar and the rack. The 14 tiles sit in a compact black two-row rack to the right of
+   the sort buttons and left of the check control. Tiles fill the upper row completely
+   (seven normally) before continuing at the lower left, so the deal is 7 + 7. The tray
+   keeps its two-row size even when few tiles remain. **789** sorts runs by colour and
+   **777** sorts groups by number; the chosen order is remembered locally.
 7. Players drag single tiles between their rack and the table. Tiles snap into
    horizontal sets when dropped on or just beside another table tile, with a small snap
-   radius; empty table space farther away starts a new set. Sets are re-packed into lines
-   and only shrink when they cannot fit at rack size. The table is not re-arranged during
-   a drag.
+   radius; empty table space farther away starts a new set. Inserting a tile in the middle
+   of a run can split the row into two valid sets when both parts have at least three
+   tiles; removing a middle tile splits the remainder similarly. Sets are re-packed into
+   lines and only shrink when they cannot fit at rack size. The table is not re-arranged
+   during a drag.
 8. The green check button validates every table set (groups, runs, Jokers) and the
    30-point initial meld. A player's first meld must be built from their own rack tiles
    and cannot use tiles already on the table. Invalid turns restore the turn-start table
@@ -189,7 +192,8 @@ the first 30-point meld is still required.
 `POST /api/client/move` accepts the full desired table (as an array of tile-ID arrays)
 and rack. The server verifies that the request is a partition of the turn's tiles, that
 only tiles from this turn's starting rack are returned to the rack, and that the caller
-is the current player. `POST /api/client/check` validates all sets, including Jokers,
+is the current player. An invalid table row is automatically split at valid set
+boundaries when every resulting part has at least three tiles. `POST /api/client/check` validates all sets, including Jokers,
 and the initial 30-point meld. Invalid turns are restored and the response identifies
 the tiles to highlight; valid turns advance to the next player. `POST /api/client/draw`
 restores the turn-start table and rack, appends one tile from the pool to the current
@@ -207,9 +211,10 @@ attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
 player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
-meld and Joker validation (including 12-13-Joker runs and mixed colours), turn passing,
-drawing (including without a move, after a failed check, and from an empty pool),
-removal during a round, round cancellation, QR
+meld and Joker validation (including 12-13-Joker runs and mixed colours), automatic
+splitting of runs at valid boundaries, turn passing, drawing (including without a move,
+after a failed check, and from an empty pool), removal during a round, round
+cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout

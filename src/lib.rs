@@ -452,6 +452,7 @@ impl Session {
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let new_table = normalize_table(new_table);
         let new_rack = rack_ids
             .iter()
             .map(|tile_id| {
@@ -895,6 +896,39 @@ fn table_tile_ids(table: &[Vec<Tile>]) -> Vec<Vec<String>> {
 
 fn table_tile_count(table: &[Vec<Tile>]) -> usize {
     table.iter().map(Vec::len).sum()
+}
+
+/// Split an invalid table set at valid set boundaries. A split is only made
+/// when every resulting set is itself valid and has at least three tiles.
+fn normalize_table(table: Vec<Vec<Tile>>) -> Vec<Vec<Tile>> {
+    table
+        .into_iter()
+        .flat_map(|set| partition_table_set(&set).unwrap_or_else(|| vec![set]))
+        .collect()
+}
+
+fn partition_table_set(set: &[Tile]) -> Option<Vec<Vec<Tile>>> {
+    if validate_set(set).is_some() {
+        return Some(vec![set.to_vec()]);
+    }
+    if set.len() < 6 {
+        return None;
+    }
+
+    for split in 3..=set.len() - 3 {
+        let left = &set[..split];
+        if validate_set(left).is_none() {
+            continue;
+        }
+        if let Some(mut right) = partition_table_set(&set[split..]) {
+            let mut parts = Vec::with_capacity(right.len() + 1);
+            parts.push(left.to_vec());
+            parts.append(&mut right);
+            return Some(parts);
+        }
+    }
+
+    None
 }
 
 fn validate_set(set: &[Tile]) -> Option<u32> {
@@ -2253,6 +2287,116 @@ mod tests {
         assert!(session.round.as_ref().unwrap().table.is_empty());
         assert_eq!(session.client(player_a).unwrap().rack.len(), 3);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+    }
+
+    #[test]
+    fn inserting_a_duplicate_in_the_middle_splits_a_run() {
+        let table = vec![vec![
+            number("4r", TileColor::Red, 4),
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+            number("7r", TileColor::Red, 7),
+            number("8r", TileColor::Red, 8),
+            number("9r", TileColor::Red, 9),
+        ]];
+        let rack_a = vec![number("6r-2", TileColor::Red, 6)];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), table);
+
+        let table_ids = vec![vec![
+            "4r".to_owned(),
+            "5r".to_owned(),
+            "6r".to_owned(),
+            "6r-2".to_owned(),
+            "7r".to_owned(),
+            "8r".to_owned(),
+            "9r".to_owned(),
+        ]];
+        session.apply_move(player_a, table_ids, Vec::new()).unwrap();
+
+        let table = &session.round.as_ref().unwrap().table;
+        assert_eq!(table.len(), 2);
+        assert_eq!(table[0].len(), 3);
+        assert_eq!(table[1].len(), 4);
+        assert!(table.iter().all(|set| validate_set(set).is_some()));
+    }
+
+    #[test]
+    fn removing_a_middle_tile_splits_the_remaining_run() {
+        let table = vec![vec![
+            number("1r", TileColor::Red, 1),
+            number("2r", TileColor::Red, 2),
+            number("3r", TileColor::Red, 3),
+            number("4r", TileColor::Red, 4),
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+            number("7r", TileColor::Red, 7),
+        ]];
+        let (mut session, player_a, _) = test_session(Vec::new(), Vec::new(), table);
+
+        let table_ids = vec![
+            vec![
+                "1r".to_owned(),
+                "2r".to_owned(),
+                "3r".to_owned(),
+                "5r".to_owned(),
+                "6r".to_owned(),
+                "7r".to_owned(),
+            ],
+            vec!["4r".to_owned()],
+        ];
+        session.apply_move(player_a, table_ids, Vec::new()).unwrap();
+
+        let table = &session.round.as_ref().unwrap().table;
+        assert_eq!(table.len(), 3);
+        assert_eq!(table[0].len(), 3);
+        assert_eq!(table[1].len(), 3);
+        assert!(table.iter().take(2).all(|set| validate_set(set).is_some()));
+    }
+
+    #[test]
+    fn a_valid_set_is_not_split() {
+        let rack_a = vec![
+            number("1r", TileColor::Red, 1),
+            number("2r", TileColor::Red, 2),
+            number("3r", TileColor::Red, 3),
+        ];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), Vec::new());
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["1r".to_owned(), "2r".to_owned(), "3r".to_owned()]],
+                Vec::new(),
+            )
+            .unwrap();
+
+        assert_eq!(session.round.as_ref().unwrap().table.len(), 1);
+    }
+
+    #[test]
+    fn splitting_requires_both_parts_to_have_three_tiles() {
+        let table = vec![vec![
+            number("1r", TileColor::Red, 1),
+            number("2r", TileColor::Red, 2),
+            number("3r", TileColor::Red, 3),
+            number("3r-2", TileColor::Red, 3),
+            number("4r", TileColor::Red, 4),
+        ]];
+        let (mut session, player_a, _) = test_session(Vec::new(), Vec::new(), table);
+        session
+            .apply_move(
+                player_a,
+                vec![vec![
+                    "1r".to_owned(),
+                    "2r".to_owned(),
+                    "3r".to_owned(),
+                    "3r-2".to_owned(),
+                    "4r".to_owned(),
+                ]],
+                Vec::new(),
+            )
+            .unwrap();
+
+        assert_eq!(session.round.as_ref().unwrap().table.len(), 1);
     }
 
     #[test]

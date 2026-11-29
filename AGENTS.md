@@ -113,17 +113,20 @@ subtracts the value of their own remaining tiles.
   complete 106-tile set, deals **14 random tiles** to every player, and keeps the
   remaining tiles in the pool. The **first player is chosen at random**; subsequent
   turns follow registration order.
-- The client game screen shows all registered players on the left, with the client's
-  own player at the bottom. Each player sees only their own rack; other players expose
-  only their name, score, and tile count. The player whose turn it is has a clock in the
-  centre of their avatar. There are no time limits, so the clock counts seconds upward.
-- The rack is a black two-row tray at the bottom centre, between the player rail and the
-  action/check rail. Tiles are stacked compactly from the upper left; once seven tiles
-  fill the upper row, further tiles continue at the lower left, so the deal is 7 + 7.
-  The tray keeps its two-row height when few or no tiles remain. **789** sorts it as
-  runs: colours grouped together, numbers ascending within each colour. **777** sorts it
-  as groups: numbers grouped together, colours within each number. Jokers go last. The
-  chosen order is remembered locally so polling does not reshuffle the rack.
+- The client game screen stacks all registered players' avatars directly on top of each
+  other at the lower left, with a small vertical gap and the client's own player at the
+  bottom. Each player sees only their own rack; other players expose only their name,
+  score, and tile count. The player whose turn it is has a clock in the centre of their
+  avatar. There are no time limits, so the clock counts seconds upward.
+- The sort buttons sit at the bottom between the client's own avatar and the rack. The
+  rack itself is a compact black two-row tray to the right of the sort buttons and left
+  of the check control. Tiles stack compactly from the upper left; the upper row is
+  filled completely (seven columns normally) before continuing at the lower left, so the
+  deal is 7 + 7. The tray keeps its two-row size when few or no tiles remain. **789**
+  sorts it as runs: colours grouped together, numbers ascending within each colour.
+  **777** sorts it as groups: numbers grouped together, colours within each number.
+  Jokers go last. The chosen order is remembered locally so polling does not reshuffle
+  the rack.
 - The green check button appears to the right of the rack when it is that player's turn.
 
 ### Step three — moving, snapping, and checking (this step)
@@ -135,6 +138,10 @@ subtracts the value of their own remaining tiles.
   small gap; separate sets have a larger gap.
 - The player may only take back tiles that were on their rack at the start of the turn.
   Tiles that were already on the table cannot be moved into a rack.
+- Inserting a tile into the middle of a run can split that row. The server splits an
+  invalid row at valid set boundaries when every resulting part is a valid set with at
+  least three tiles; removing a middle tile from a run splits the remainder the same way.
+  A row that cannot be split validly is left for the check to reject and restore.
 - Table sets are packed into lines. Tiles are kept at the same natural size as the rack
   whenever an arrangement fits. Gaps are tightened and sets are re-packed before any
   shrinking; only when no arrangement fits does the whole table shrink uniformly. The
@@ -161,9 +168,10 @@ The following describes the finished client interface so later steps stay consis
 
 - All registered players are shown on the left, with the client's own player at the
   bottom.
-- The remaining tiles of the current player are in a black two-row rack at the bottom
-  centre, between their avatar and the check control. They can be sorted with the
-  **789** (runs by colour) and **777** (groups by number) buttons.
+- The remaining tiles of the current player are in a compact black two-row rack at the
+  bottom, between the sort buttons and the check control. The **789** (runs by colour)
+  and **777** (groups by number) buttons sit between the player's own avatar and the
+  rack.
 - When it is a player's turn, the player can move a tile from their personal rack to the
   table or reorder the tiles on the table. The player is free to move all tiles during
   their turn.
@@ -179,6 +187,8 @@ The following describes the finished client interface so later steps stay consis
   failed check.
 - Table tiles are snap-connected into horizontal sets, kept at rack size whenever they
   fit, and only shrink when the table is too crowded for any arrangement.
+- A table row can be split by inserting a tile in the middle or removing a middle tile,
+  provided every resulting set is valid and has at least three tiles.
 
 ## Technical conventions
 

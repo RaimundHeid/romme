@@ -2061,17 +2061,6 @@
           </section>
 
           <aside class="action-rail" aria-label="${t("game.actionsAria")}">
-            <div class="sort-rail">
-              <button class="sort-button" id="sort-runs" type="button" aria-label="${t("game.sortRuns")}" title="${t("game.sortRuns")}">
-                <span class="sort-digits" aria-hidden="true">789</span>
-                <span class="sort-label">${t("game.sortRunsShort")}</span>
-              </button>
-              <button class="sort-button" id="sort-groups" type="button" aria-label="${t("game.sortGroups")}" title="${t("game.sortGroups")}">
-                <span class="sort-digits" aria-hidden="true">777</span>
-                <span class="sort-label">${t("game.sortGroupsShort")}</span>
-              </button>
-            </div>
-
             <div class="action-bottom">
               <div class="pool-pill" title="${t("game.pool")}">
                 <span class="pool-icon" aria-hidden="true">${ICONS.tileStack}</span>
@@ -2083,6 +2072,16 @@
           </aside>
 
           <section class="rack-area" id="rack-area">
+            <div class="sort-rail">
+              <button class="sort-button" id="sort-runs" type="button" aria-label="${t("game.sortRuns")}" title="${t("game.sortRuns")}">
+                <span class="sort-digits" aria-hidden="true">789</span>
+                <span class="sort-label">${t("game.sortRunsShort")}</span>
+              </button>
+              <button class="sort-button" id="sort-groups" type="button" aria-label="${t("game.sortGroups")}" title="${t("game.sortGroups")}">
+                <span class="sort-digits" aria-hidden="true">777</span>
+                <span class="sort-label">${t("game.sortGroupsShort")}</span>
+              </button>
+            </div>
             <div class="rack" id="rack" role="group" aria-label="${t("game.rackAria")}"></div>
           </section>
 
@@ -2376,33 +2375,40 @@
 
     const RACK_COLUMNS = 7;
 
-    function splitRackRows(tiles) {
-      return [
-        tiles.slice(0, RACK_COLUMNS),
-        tiles.slice(RACK_COLUMNS),
-      ];
+    function rackColumns(count) {
+      return Math.max(RACK_COLUMNS, Math.ceil(count / 2));
     }
 
-    function computeRackTileWidth(maxPerRow) {
+    function splitRackRows(tiles, columns) {
+      return [tiles.slice(0, columns), tiles.slice(columns)];
+    }
+
+    function computeRackTileWidth(columns) {
       const baseWidth = baseRackTileWidth();
       const areaStyle = getComputedStyle(refs.rackArea);
       const rackStyle = getComputedStyle(refs.rack);
+      const sortRail = refs.rackArea.querySelector(".sort-rail");
+      const sortWidth = sortRail ? sortRail.getBoundingClientRect().width : 0;
+      const groupGap = parseFloat(areaStyle.columnGap) || 10;
       const availableWidth = Math.max(
         80,
         refs.rackArea.clientWidth -
           parseFloat(areaStyle.paddingLeft) -
           parseFloat(areaStyle.paddingRight) -
+          sortWidth -
+          groupGap -
           parseFloat(rackStyle.paddingLeft) -
-          parseFloat(rackStyle.paddingRight),
+          parseFloat(rackStyle.paddingRight) -
+          2,
       );
       const gap = Math.max(2, baseWidth * 0.08);
       const width = Math.min(
         baseWidth,
-        (availableWidth - (maxPerRow - 1) * gap) / maxPerRow,
+        (availableWidth - (columns - 1) * gap) / columns,
       );
 
       return {
-        width: Math.max(16, width),
+        width: Math.max(8, width),
         gap,
       };
     }
@@ -2573,14 +2579,10 @@
     }
 
     function renderRack() {
-      const [topTiles, bottomTiles] = splitRackRows(rack);
-      const sizing = computeRackTileWidth(
-        Math.max(
-          RACK_COLUMNS,
-          topTiles.length,
-          bottomTiles.length,
-        ),
-      );
+      const columns = rackColumns(rack.length);
+      const [topTiles, bottomTiles] = splitRackRows(rack, columns);
+      const sizing = computeRackTileWidth(columns);
+      refs.rack.style.setProperty("--rack-columns", `${columns}`);
       refs.rack.style.setProperty("--rack-tile-w", `${sizing.width}px`);
       refs.rack.style.setProperty("--rack-tile-gap", `${sizing.gap}px`);
 
@@ -2735,13 +2737,28 @@
         element.classList?.contains("table-set"),
       );
       if (tableSet) {
-        return {
-          kind: "table-set",
-          setId: Number(tableSet.dataset.setIndex),
-          anchorTileId: tableSet.querySelector(".game-tile")?.dataset.tileId,
-          side: "after",
-          element: tableSet,
-        };
+        const tiles = [...tableSet.querySelectorAll(".game-tile")];
+        let nearest = null;
+        let nearestDistance = Infinity;
+        tiles.forEach((tileElement) => {
+          const rect = tileElement.getBoundingClientRect();
+          const distance = Math.abs(x - (rect.left + rect.width / 2));
+          if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = { element: tileElement, rect };
+          }
+        });
+        if (nearest) {
+          return {
+            kind: "table-tile",
+            tileId: nearest.element.dataset.tileId,
+            side:
+              x < nearest.rect.left + nearest.rect.width / 2
+                ? "before"
+                : "after",
+            element: nearest.element,
+          };
+        }
       }
 
       const rackTile = elements.find(
