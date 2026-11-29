@@ -89,7 +89,8 @@ a Joker left on a rack counts as 30 points.
   (`ADMIN_PASSWORD`, with a built-in default). Login creates a server-side session and
   sets an `HttpOnly`, `SameSite=Strict` cookie that is marked `Secure` when served over
   HTTPS. Admin sessions expire after eight hours or when the server restarts.
-  Repeated failed logins are rate-limited.
+  Repeated failed logins are rate-limited. The admin console and login use the client's
+  blue and red palette at the console's existing muted saturation.
 - "Start new session" button, a QR code for the session, and a registration link of the
   shape `[server]/client/register?session=[sessionid]` (also shown as text).
 - Player registration page at `/client/register`: the player enters a name; the client

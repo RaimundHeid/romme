@@ -137,6 +137,7 @@
   function route() {
     teardown();
     teardown = () => {};
+    document.body.dataset.page = "";
     applyDocumentLanguage();
 
     const path = window.location.pathname.replace(/\/+$/, "") || "/";
@@ -461,7 +462,7 @@
 
   function adminAccessPageMarkup(content) {
     return `
-      <div class="page join-page">
+      <div class="page join-page admin-page">
         <div class="ambient ambient--one" aria-hidden="true"></div>
         <div class="ambient ambient--three" aria-hidden="true"></div>
 
@@ -611,6 +612,7 @@
   }
 
   async function mountAdmin() {
+    document.body.dataset.page = "admin";
     mountAdminAuthChecking();
     let disposed = false;
     teardown = () => {

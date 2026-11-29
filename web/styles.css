@@ -5048,3 +5048,280 @@ a {
     animation-duration: 2s;
   }
 }
+
+/* --------------------------------------------------------------------------
+   Admin theme — client blue and red at the console's muted saturation
+   -------------------------------------------------------------------------- */
+
+body[data-page="admin"],
+.admin-page {
+  --cream: #e9f0f6;
+  --cream-deep: #dde8f0;
+  --paper: #fbfdff;
+  --ink: #162b40;
+  --ink-soft: #40576b;
+  --muted: #6f8395;
+  --coral: #cf4a39;
+  --coral-deep: #a5362a;
+  --coral-pale: #fbe9e6;
+  --teal: #2b618a;
+  --teal-pale: #e4eef6;
+  --gold: #d9b25c;
+  --green: #2f8b6d;
+  --red: #b43a2c;
+  --line: rgba(22, 43, 64, 0.14);
+  --line-soft: rgba(22, 43, 64, 0.08);
+  --shadow-card:
+    0 1px 1px rgba(22, 43, 64, 0.03), 0 18px 40px -24px rgba(22, 43, 64, 0.28),
+    0 4px 14px -8px rgba(22, 43, 64, 0.12);
+  --shadow-lifted:
+    0 2px 2px rgba(22, 43, 64, 0.03), 0 34px 64px -30px rgba(22, 43, 64, 0.32),
+    0 10px 24px -18px rgba(22, 43, 64, 0.18);
+  color-scheme: light;
+  color: var(--ink);
+}
+
+body[data-page="admin"] {
+  background-color: var(--cream);
+  background-image:
+    radial-gradient(circle at 10% -4%, rgba(43, 97, 138, 0.17), transparent 38%),
+    radial-gradient(circle at 92% 8%, rgba(207, 74, 57, 0.075), transparent 30%),
+    linear-gradient(165deg, #edf3f8 0%, #e4edf5 58%, #e8eef5 100%),
+    radial-gradient(rgba(22, 43, 64, 0.045) 0.65px, transparent 0.65px);
+  background-size: auto, auto, auto, 19px 19px;
+}
+
+body[data-page="admin"] ::selection {
+  background: rgba(207, 74, 57, 0.2);
+  color: var(--ink);
+}
+
+body[data-page="admin"] :focus-visible {
+  outline-color: rgba(207, 74, 57, 0.55);
+}
+
+.admin-page,
+.admin-page.join-page {
+  background: transparent;
+}
+
+body[data-page="admin"] .ambient--one,
+.admin-page .ambient--one {
+  background: radial-gradient(circle, rgba(207, 74, 57, 0.12), transparent 66%);
+}
+
+body[data-page="admin"] .ambient--two,
+.admin-page .ambient--two {
+  background: radial-gradient(circle, rgba(43, 97, 138, 0.14), transparent 68%);
+}
+
+body[data-page="admin"] .ambient--three,
+.admin-page .ambient--three {
+  background: radial-gradient(circle, rgba(217, 178, 92, 0.16), transparent 68%);
+}
+
+.admin-page .topbar {
+  background: rgba(237, 242, 247, 0.88);
+}
+
+.admin-page .language-switch {
+  background: rgba(251, 253, 255, 0.7);
+}
+
+.admin-page .language-option:hover:not([aria-pressed="true"]) {
+  background: rgba(22, 43, 64, 0.06);
+}
+
+.admin-page .live-pill {
+  background: rgba(251, 253, 255, 0.68);
+}
+
+.admin-page .live-pill.is-live {
+  background: var(--teal-pale);
+}
+
+.admin-page .live-pill.is-loading {
+  background: rgba(251, 233, 230, 0.72);
+}
+
+.admin-page .live-pill.has-error {
+  background: #fdf1ee;
+}
+
+.admin-page .btn-primary {
+  box-shadow: 0 4px 0 rgba(22, 43, 64, 0.16);
+}
+
+.admin-page .btn-primary:hover:not(:disabled) {
+  background: #234562;
+  box-shadow: 0 7px 0 rgba(22, 43, 64, 0.14);
+}
+
+.admin-page .btn-primary:active:not(:disabled) {
+  box-shadow: 0 2px 0 rgba(22, 43, 64, 0.14);
+}
+
+.admin-page .btn-secondary:hover {
+  border-color: rgba(22, 43, 64, 0.32);
+  background: rgba(43, 97, 138, 0.06);
+}
+
+.admin-page .btn-danger:hover:not(:disabled) {
+  background: #9f3326;
+}
+
+.admin-page .sync-state:hover:not(:disabled) {
+  background: rgba(43, 97, 138, 0.06);
+}
+
+.admin-page .scan-chip {
+  border-color: rgba(207, 74, 57, 0.22);
+  background: rgba(251, 233, 230, 0.72);
+}
+
+.admin-page .session-picker {
+  box-shadow: 0 24px 55px -42px rgba(22, 43, 64, 0.38);
+}
+
+.admin-page .session-select {
+  background: #f2f7fb;
+}
+
+.admin-page .session-select:focus {
+  box-shadow: 0 0 0 3px rgba(43, 97, 138, 0.12);
+}
+
+.admin-page .session-code {
+  background: #f2f7fb;
+}
+
+.admin-page .admin-alert {
+  border-color: rgba(180, 58, 44, 0.26);
+  background: #fdf1ee;
+}
+
+.admin-page .admin-alert-dismiss {
+  background: rgba(180, 58, 44, 0.1);
+}
+
+.admin-page .admin-alert-dismiss:hover {
+  background: rgba(180, 58, 44, 0.18);
+}
+
+.admin-page .qr-stage {
+  background:
+    linear-gradient(135deg, rgba(251, 253, 255, 0.9), rgba(225, 235, 243, 0.62)),
+    var(--cream);
+}
+
+.admin-page .qr-stage::before {
+  border-color: rgba(22, 43, 64, 0.1);
+}
+
+.admin-page .scan-glyph {
+  background: rgba(251, 253, 255, 0.72);
+  color: rgba(22, 43, 64, 0.42);
+}
+
+.admin-page .register-link {
+  background: #f2f7fb;
+}
+
+.admin-page .register-link:hover {
+  border-color: rgba(43, 97, 138, 0.32);
+  background: #ebf3f9;
+}
+
+.admin-page .players-table tbody tr:hover {
+  background: rgba(43, 97, 138, 0.055);
+}
+
+.admin-page .avatar {
+  background: #f2f7fb;
+}
+
+.admin-page .score-pill {
+  background: #f2f7fb;
+}
+
+.admin-page .empty-orbit {
+  border-color: rgba(22, 43, 64, 0.17);
+}
+
+.admin-page .empty-avatar {
+  color: rgba(22, 43, 64, 0.35);
+}
+
+.admin-page .round-panel {
+  background: #f2f7fb;
+}
+
+.admin-page .round-panel.is-active {
+  border-color: rgba(43, 97, 138, 0.24);
+  background: linear-gradient(120deg, var(--teal-pale), #f8fbfd 70%);
+}
+
+.admin-page .join-panel::after {
+  border-color: rgba(207, 74, 57, 0.1);
+}
+
+.admin-page .stamp-ring {
+  border-color: rgba(43, 97, 138, 0.35);
+}
+
+.admin-page .loading-orbit {
+  border-color: rgba(22, 43, 64, 0.2);
+}
+
+.admin-page .loading-orbit > span {
+  border-color: rgba(22, 43, 64, 0.13);
+  border-top-color: var(--coral);
+}
+
+.admin-page .text-input {
+  border-color: rgba(22, 43, 64, 0.18);
+  background: #f7fbfe;
+}
+
+.admin-page .text-input::placeholder {
+  color: #8b9dab;
+}
+
+.admin-page .text-input:hover {
+  border-color: rgba(22, 43, 64, 0.3);
+}
+
+.admin-page .text-input:focus {
+  box-shadow: 0 0 0 4px rgba(43, 97, 138, 0.1);
+}
+
+.admin-page .text-input[aria-invalid="true"] {
+  background: #fdf3f1;
+}
+
+.admin-page .form-error,
+.admin-page .dialog-error {
+  border-color: rgba(180, 58, 44, 0.22);
+  background: #fdf1ee;
+}
+
+.admin-page .panel-stamp--offline,
+.admin-page .panel-stamp--danger {
+  background: #fdf1ee;
+}
+
+.admin-page .dialog-card {
+  border-color: rgba(22, 43, 64, 0.1);
+}
+
+.admin-page .dialog-note {
+  background: #f2f7fb;
+}
+
+.admin-page .confirm-dialog::backdrop {
+  background: rgba(22, 43, 64, 0.53);
+}
+
+body[data-page="admin"] .toast {
+  box-shadow: 0 18px 38px -16px rgba(22, 43, 64, 0.55);
+}
