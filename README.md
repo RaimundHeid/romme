@@ -64,13 +64,15 @@ binary.
    player's 14 tiles sit in the wooden rack at the bottom. **789** sorts runs by colour
    and **777** sorts groups by number; the chosen order is remembered locally.
 7. Players drag single tiles between their rack and the table. Tiles snap into
-   horizontal sets when dropped beside another table tile; empty table space starts a
-   new set. Sets are re-packed into lines and only shrink when they cannot fit at rack
-   size. The table is not re-arranged during a drag.
+   horizontal sets when dropped on or just beside another table tile, with a small snap
+   radius; empty table space farther away starts a new set. Sets are re-packed into lines
+   and only shrink when they cannot fit at rack size. The table is not re-arranged during
+   a drag.
 8. The green check button validates every table set (groups, runs, Jokers) and the
-   30-point initial meld. Invalid turns restore the turn-start table and rack and briefly
-   highlight the wrong tiles. A valid turn passes to the next player and starts their
-   clock.
+   30-point initial meld. A player's first meld must be built from their own rack tiles
+   and cannot use tiles already on the table. Invalid turns restore the turn-start table
+   and rack and briefly highlight the wrong tiles. A valid turn passes to the next
+   player and starts their clock.
 9. The **+** button above the check button restores the turn-start state, draws one random
    pool tile into the player's rack, and passes the turn. It works without playing a tile
    and after a failed check. The button is disabled when the pool is empty.
@@ -202,8 +204,9 @@ attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
 player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
-meld and Joker validation, turn passing, drawing (including without a move, after a
-failed check, and from an empty pool), removal during a round, round cancellation, QR
+meld and Joker validation (including 12-13-Joker runs and mixed colours), turn passing,
+drawing (including without a move, after a failed check, and from an empty pool),
+removal during a round, round cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout

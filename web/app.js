@@ -2008,7 +2008,7 @@
           renderForm();
         }
       } catch (error) {
-        if (disposed) return;
+        if (disposed || stateRevision !== revisionAtStart) return;
 
         if (error.status === 404) {
           showRegistrationClosed(error);
@@ -2205,6 +2205,7 @@
     let isDragging = false;
     let isSaving = false;
     let isChecking = false;
+    let stateRevision = 0;
     let lastTableLayoutSignature = null;
 
     function stopPolling() {
@@ -2666,6 +2667,34 @@
       activeDropTarget = null;
     }
 
+    function nearestTableTile(x, y) {
+      let nearest = null;
+      let nearestDistance = Infinity;
+
+      refs.tableSets
+        .querySelectorAll(".table-set .game-tile")
+        .forEach((tileElement) => {
+          const rect = tileElement.getBoundingClientRect();
+          const dx = Math.max(rect.left - x, 0, x - rect.right);
+          const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+          const distance = Math.hypot(dx, dy);
+          const threshold = Math.max(16, rect.width * 0.8);
+
+          if (distance <= threshold && distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = {
+              kind: "table-tile",
+              tileId: tileElement.dataset.tileId,
+              side:
+                x < rect.left + rect.width / 2 ? "before" : "after",
+              element: tileElement,
+            };
+          }
+        });
+
+      return nearest;
+    }
+
     function findDropTarget(x, y) {
       const elements = document.elementsFromPoint(x, y);
 
@@ -2719,7 +2748,7 @@
       }
 
       if (elements.some((element) => element.closest?.(".table-area"))) {
-        return { kind: "table-empty" };
+        return nearestTableTile(x, y) ?? { kind: "table-empty" };
       }
 
       return null;
@@ -2959,6 +2988,7 @@
         return;
       }
 
+      stateRevision += 1;
       data.round.table = newTable;
       data.round.rack = newRack;
       rack = newRack;
@@ -3014,6 +3044,7 @@
         return;
       }
 
+      stateRevision += 1;
       isChecking = true;
       updateCheckButton();
       refs.sortRuns.disabled = true;
@@ -3083,6 +3114,7 @@
         return;
       }
 
+      stateRevision += 1;
       isSaving = true;
       updateCheckButton();
 
@@ -3194,11 +3226,15 @@
         return;
       }
       requestInFlight = true;
+      const revisionAtStart = stateRevision;
 
       try {
         const state = await requestJson(
           clientStateEndpoint(sessionId, saved.clientId),
         );
+        if (stateRevision !== revisionAtStart) {
+          return;
+        }
         if (
           disposed ||
           isDragging ||

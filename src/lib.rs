@@ -2069,6 +2069,13 @@ mod tests {
         ];
         assert_eq!(validate_set(&mixed_colors), None);
 
+        let mixed_color_high_run = [
+            number("12r", TileColor::Red, 12),
+            number("13b", TileColor::Blue, 13),
+            joker("j1"),
+        ];
+        assert_eq!(validate_set(&mixed_color_high_run), None);
+
         let duplicate_run_values = [
             number("5r", TileColor::Red, 5),
             number("5r2", TileColor::Red, 5),
@@ -2114,6 +2121,44 @@ mod tests {
             session.client(player_b).unwrap().turn_rack_snapshot,
             vec!["9b".to_owned()]
         );
+    }
+
+    #[test]
+    fn run_of_twelve_thirteen_and_a_joker_completes_the_initial_meld() {
+        for (label, set) in [
+            ("joker last", ["12r", "13r", "j1"]),
+            ("joker first", ["j1", "12r", "13r"]),
+            ("joker between", ["12r", "j1", "13r"]),
+        ] {
+            let rack_a = vec![
+                number("12r", TileColor::Red, 12),
+                number("13r", TileColor::Red, 13),
+                joker("j1"),
+                number("5b", TileColor::Blue, 5),
+            ];
+            let (mut session, player_a, player_b) =
+                test_session(rack_a, vec![number("9b", TileColor::Blue, 9)], Vec::new());
+
+            session
+                .apply_move(
+                    player_a,
+                    vec![set.iter().map(|id| (*id).to_owned()).collect()],
+                    vec!["5b".to_owned()],
+                )
+                .unwrap();
+
+            let result = session.check_turn(player_a).unwrap();
+            assert!(result.valid, "{label} should be a valid initial meld");
+            assert_eq!(
+                session.round.as_ref().unwrap().current_player_id,
+                player_b,
+                "{label}"
+            );
+            assert!(
+                session.client(player_a).unwrap().has_initial_meld,
+                "{label}"
+            );
+        }
     }
 
     #[test]

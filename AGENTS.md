@@ -126,10 +126,10 @@ subtracts the value of their own remaining tiles.
 ### Step three — moving, snapping, and checking (this step)
 
 - A player can drag a single tile from the rack to the table, between table tiles, or
-  back to their rack. Table tiles form horizontal sets. Dropping on the left or right
-  half of a table tile inserts the tile beside it; dropping on empty table space starts
-  a new set. Tiles snap together into sets with a small gap; separate sets have a larger
-  gap.
+  back to their rack. Table tiles form horizontal sets. Dropping on or just beside a
+  table tile inserts the tile beside it (left/right by pointer position); dropping
+  farther into empty table space starts a new set. Tiles snap together into sets with a
+  small gap; separate sets have a larger gap.
 - The player may only take back tiles that were on their rack at the start of the turn.
   Tiles that were already on the table cannot be moved into a rack.
 - Table sets are packed into lines. Tiles are kept at the same natural size as the rack
@@ -137,11 +137,13 @@ subtracts the value of their own remaining tiles.
   shrinking; only when no arrangement fits does the whole table shrink uniformly. The
   table is never re-arranged while a tile is being dragged.
 - The green check validates every table set (groups, runs, and Joker substitutions) and,
-  if the player has not melded yet, the 30-point initial-meld rule. When a Joker can
-  represent more than one tile, the validator uses a valid interpretation that gives
-  the set its highest value. On failure the turn-start table and rack are restored and
-  the wrongly placed tiles are briefly highlighted. On success the turn passes to the
-  next player in registration order and that player's clock starts.
+  if the player has not melded yet, the 30-point initial-meld rule. An unmelded player's
+  first meld must be formed from tiles on their own rack; it cannot use tiles that were
+  already on the table. When a Joker can represent more than one tile, the validator
+  uses a valid interpretation that gives the set its highest value. On failure the
+  turn-start table and rack are restored and the wrongly placed tiles are briefly
+  highlighted. On success the turn passes to the next player in registration order and
+  that player's clock starts.
 - The **+** button above the check button draws exactly one random tile from the pool
   into the current player's rack and then passes the turn. Before drawing, the table and
   rack are restored to the turn-start state, so drawing also works without placing a
