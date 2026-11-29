@@ -4,6 +4,7 @@
   const app = document.getElementById("app");
   const toastRegion = document.getElementById("toast-region");
   const REGISTRATION_KEY = "romme.registration.v1";
+  const RACK_ORDER_KEY = "romme.rackOrder.v1";
   const LANGUAGE_KEY = "romme.language";
   const SUPPORTED_LANGUAGES = ["en", "de"];
   const I18N = window.ROMME_I18N || { en: {}, de: {} };
@@ -127,6 +128,7 @@
     player: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="11" r="5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 27c.8-5.2 4.5-8 10-8s9.2 2.8 10 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     lock: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect x="7" y="14" width="18" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M11 14V10a5 5 0 0 1 10 0v4M16 19v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     trash: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.3 9v4M11.7 9v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    tileStack: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><rect x="3.5" y="4" width="8.5" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="8" y="2.5" width="8.5" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
   };
 
   let teardown = () => {};
@@ -141,6 +143,8 @@
       mountAdmin();
     } else if (path === "/client/register") {
       mountRegister();
+    } else if (path === "/client" || path === "/client/game") {
+      mountGame();
     } else {
       mountNotFound();
     }
@@ -236,8 +240,23 @@
     return `${first}${last}`.toLocaleUpperCase();
   }
 
+  function gameInitials(name) {
+    const words = name.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return "?";
+    if (words.length > 1) {
+      return `${Array.from(words[0])[0] || ""}${Array.from(words[words.length - 1])[0] || ""}`.toLocaleUpperCase();
+    }
+    return Array.from(words[0]).slice(0, 2).join("").toLocaleUpperCase();
+  }
+
   function formatTime(date) {
     return date.toLocaleTimeString(localeCode(), { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const minutes = Math.floor(seconds / 60);
+    return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
   function formatSessionCreated(createdAt) {
@@ -306,6 +325,132 @@
         reject(error);
       }
     });
+  }
+
+  function clientStateEndpoint(sessionId, clientId) {
+    const params = new URLSearchParams({ sessionId, clientId });
+    return `/api/client/state?${params}`;
+  }
+
+  const GAME_COLOR_ORDER = { red: 0, blue: 1, black: 2, orange: 3 };
+
+  function tileLabel(tile) {
+    if (tile.kind === "joker") {
+      return t("game.tileJoker");
+    }
+    return t("game.tileNumber", {
+      color: t(`game.color.${tile.color}`),
+      value: tile.value,
+    });
+  }
+
+  function sortRackRuns(rack) {
+    return [...rack].sort((left, right) => {
+      const leftJoker = left.kind === "joker";
+      const rightJoker = right.kind === "joker";
+      if (leftJoker || rightJoker) {
+        return leftJoker === rightJoker ? 0 : leftJoker ? 1 : -1;
+      }
+      return (
+        GAME_COLOR_ORDER[left.color] - GAME_COLOR_ORDER[right.color] ||
+        left.value - right.value
+      );
+    });
+  }
+
+  function sortRackGroups(rack) {
+    return [...rack].sort((left, right) => {
+      const leftJoker = left.kind === "joker";
+      const rightJoker = right.kind === "joker";
+      if (leftJoker || rightJoker) {
+        return leftJoker === rightJoker ? 0 : leftJoker ? 1 : -1;
+      }
+      return (
+        left.value - right.value ||
+        GAME_COLOR_ORDER[left.color] - GAME_COLOR_ORDER[right.color]
+      );
+    });
+  }
+
+  function applyRackOrder(rack, order) {
+    if (!Array.isArray(order) || order.length === 0) {
+      return [...rack];
+    }
+
+    const byId = new Map(rack.map((tile) => [tile.id, tile]));
+    const ordered = [];
+
+    for (const id of order) {
+      const tile = byId.get(id);
+      if (tile) {
+        ordered.push(tile);
+        byId.delete(id);
+      }
+    }
+    for (const tile of rack) {
+      if (byId.has(tile.id)) {
+        ordered.push(tile);
+        byId.delete(tile.id);
+      }
+    }
+
+    return ordered;
+  }
+
+  function rackOrderKey(sessionId, clientId) {
+    return `${RACK_ORDER_KEY}.${sessionId}.${clientId}`;
+  }
+
+  function loadRackOrder(sessionId, clientId) {
+    try {
+      const raw = window.localStorage.getItem(rackOrderKey(sessionId, clientId));
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveRackOrder(sessionId, clientId, rack) {
+    try {
+      window.localStorage.setItem(
+        rackOrderKey(sessionId, clientId),
+        JSON.stringify(rack.map((tile) => tile.id)),
+      );
+    } catch {
+      // Sorting still applies for this visit.
+    }
+  }
+
+  function createTileElement(tile, extraClass = "") {
+    const element = document.createElement("div");
+    element.className = `game-tile ${extraClass}`.trim();
+    element.dataset.tileId = tile.id;
+    element.setAttribute("role", "listitem");
+    element.setAttribute("aria-label", tileLabel(tile));
+
+    if (tile.kind === "joker") {
+      element.classList.add("game-tile--joker");
+      const star = document.createElement("span");
+      star.className = "game-tile-star";
+      star.setAttribute("aria-hidden", "true");
+      star.textContent = "★";
+      const brand = document.createElement("span");
+      brand.className = "game-tile-brand";
+      brand.textContent = "JOKER";
+      element.append(star, brand);
+    } else {
+      element.classList.add(`game-tile--${tile.color}`);
+      const value = document.createElement("span");
+      value.className = "game-tile-value";
+      value.textContent = String(tile.value);
+      const brand = document.createElement("span");
+      brand.className = "game-tile-brand";
+      brand.textContent = "Romme";
+      element.append(value, brand);
+    }
+
+    return element;
   }
 
   function adminAccessPageMarkup(content) {
@@ -584,6 +729,19 @@
                 </button>
               </div>
 
+              <div class="round-panel" id="round-panel" hidden>
+                <div class="round-panel-copy">
+                  <p class="card-kicker" id="round-kicker">${t("admin.roundKicker")}</p>
+                  <p class="round-panel-title" id="round-title"></p>
+                  <p class="round-panel-detail" id="round-detail"></p>
+                </div>
+                <button class="btn btn-primary round-start-button" id="start-round" type="button">
+                  <span class="btn-plus" id="start-round-icon">${ICONS.plus}</span>
+                  <span class="btn-spinner" id="start-round-spinner" aria-hidden="true" hidden></span>
+                  <span id="start-round-label">${t("admin.startRound")}</span>
+                </button>
+              </div>
+
               <div class="table-shell">
                 <table class="players-table" id="players-table" hidden>
                   <thead>
@@ -683,6 +841,14 @@
       copyButton: document.getElementById("copy-link"),
       playersCard: document.getElementById("players-card"),
       playerCount: document.getElementById("player-count"),
+      roundPanel: document.getElementById("round-panel"),
+      roundKicker: document.getElementById("round-kicker"),
+      roundTitle: document.getElementById("round-title"),
+      roundDetail: document.getElementById("round-detail"),
+      startRoundButton: document.getElementById("start-round"),
+      startRoundIcon: document.getElementById("start-round-icon"),
+      startRoundSpinner: document.getElementById("start-round-spinner"),
+      startRoundLabel: document.getElementById("start-round-label"),
       playersTable: document.getElementById("players-table"),
       playersBody: document.getElementById("players-body"),
       playersEmpty: document.getElementById("players-empty"),
@@ -706,6 +872,7 @@
       session: initialSession,
       loading: false,
       starting: false,
+      startingRound: false,
       syncing: false,
       removing: false,
       pendingRemoval: null,
@@ -720,7 +887,6 @@
 
     function applySessionData(data) {
       state.session = data?.session ?? null;
-      state.clientsSignature = null;
     }
 
     function updateStatus() {
@@ -774,8 +940,18 @@
       }
     }
 
-    function renderPlayers(clients) {
-      const signature = JSON.stringify({ clients, removing: state.removing });
+    function renderPlayers(clients, round) {
+      const signature = JSON.stringify({
+        clients: clients.map((client) => ({
+          uuid: client.uuid,
+          name: client.name,
+          score: client.score,
+          tileCount: client.tileCount,
+        })),
+        hasRound: Boolean(round),
+        removing: state.removing,
+        startingRound: state.startingRound,
+      });
       if (signature === state.clientsSignature) return;
       state.clientsSignature = signature;
 
@@ -805,6 +981,16 @@
         name.title = client.name;
         identity.appendChild(name);
 
+        if (round) {
+          const tiles = document.createElement("span");
+          tiles.className = "player-tile-count";
+          tiles.textContent =
+            client.tileCount > 0
+              ? t("admin.tilesCount", { count: client.tileCount })
+              : t("admin.tilesWaiting");
+          identity.appendChild(tiles);
+        }
+
         player.append(avatar, identity);
         playerCell.appendChild(player);
 
@@ -831,7 +1017,7 @@
         const removeButton = document.createElement("button");
         removeButton.type = "button";
         removeButton.className = "remove-action";
-        removeButton.disabled = state.removing;
+        removeButton.disabled = state.removing || state.startingRound || state.starting;
         removeButton.setAttribute(
           "aria-label",
           t("admin.removeClientAria", { name: client.name }),
@@ -853,10 +1039,68 @@
       refs.playersBody.replaceChildren(...rows);
     }
 
+    function updateRoundPanel() {
+      const session = state.session;
+      if (!session) {
+        refs.roundPanel.hidden = true;
+        return;
+      }
+
+      refs.roundPanel.hidden = false;
+      const round = session.round;
+
+      if (round) {
+        refs.roundPanel.classList.add("is-active");
+        refs.startRoundButton.hidden = true;
+        refs.roundKicker.textContent = t("admin.roundNumber", { number: round.number });
+        refs.roundTitle.textContent = t("admin.turnOf", {
+          name: round.currentPlayerName,
+        });
+        refs.roundDetail.textContent = t("admin.roundStats", {
+          players: round.participantCount,
+          table: round.tableTileCount,
+          pool: round.poolTileCount,
+          time: formatDuration(round.turnElapsedSeconds),
+        });
+        return;
+      }
+
+      refs.roundPanel.classList.remove("is-active");
+      refs.startRoundButton.hidden = false;
+      refs.startRoundButton.disabled =
+        state.startingRound ||
+        state.starting ||
+        session.clients.length < 2 ||
+        session.clients.length > 4;
+      refs.startRoundButton.setAttribute("aria-busy", state.startingRound ? "true" : "false");
+      refs.startRoundButton.classList.toggle("is-loading", state.startingRound);
+      refs.startRoundIcon.hidden = state.startingRound;
+      refs.startRoundSpinner.hidden = !state.startingRound;
+      refs.startRoundLabel.textContent = state.startingRound
+        ? t("admin.dealing")
+        : t("admin.startRound");
+
+      refs.roundKicker.textContent = t("admin.roundKicker");
+      if (session.clients.length < 2) {
+        refs.roundTitle.textContent = t("admin.roundWaiting");
+        refs.roundDetail.textContent = t("admin.roundNeedPlayers", {
+          count: session.clients.length,
+        });
+      } else if (session.clients.length > 4) {
+        refs.roundTitle.textContent = t("admin.roundTooMany");
+        refs.roundDetail.textContent = t("admin.roundTooManyCopy");
+      } else {
+        refs.roundTitle.textContent = t("admin.roundReady");
+        refs.roundDetail.textContent = t("admin.roundReadyCopy", {
+          count: session.clients.length,
+        });
+      }
+    }
+
     function render() {
       const session = state.session;
 
-      refs.startButton.disabled = state.starting;
+      refs.startButton.disabled = state.starting || state.startingRound;
       refs.startButton.classList.toggle("is-loading", state.starting);
       refs.startIcon.hidden = state.starting;
       refs.startSpinner.hidden = !state.starting;
@@ -867,6 +1111,8 @@
       updateSyncState();
 
       refs.playersCard.setAttribute("aria-busy", state.starting || state.loading ? "true" : "false");
+
+      updateRoundPanel();
 
       if (state.lastUpdated) {
         refs.refreshNote.textContent = t("admin.updatedNote", { time: formatTime(state.lastUpdated) });
@@ -898,7 +1144,7 @@
         refs.playersEmptyTitle.textContent = t("admin.playersEmptySessionTitle");
         refs.playersEmptyCopy.textContent = t("admin.playersEmptySessionCopy");
 
-        renderPlayers(session.clients);
+        renderPlayers(session.clients, session.round);
       } else {
         refs.sessionStrip.hidden = true;
         refs.sessionId.textContent = "";
@@ -926,7 +1172,7 @@
         refs.playersEmptyTitle.textContent = t("admin.playersEmptyTitle");
         refs.playersEmptyCopy.textContent = t("admin.playersEmptyCopy");
 
-        renderPlayers([]);
+        renderPlayers([], null);
       }
     }
 
@@ -978,7 +1224,7 @@
     }
 
     function requestStartSession() {
-      if (state.starting) return;
+      if (state.starting || state.startingRound) return;
 
       if (!state.session) {
         startSession();
@@ -1047,7 +1293,15 @@
           state.error = null;
         }
         closeRemoveDialog();
-        showToast(t("admin.removeSuccess", { name: removed.name }), "success");
+        showToast(
+          t(
+            data.roundCanceled
+              ? "admin.removeRoundCanceled"
+              : "admin.removeSuccess",
+            { name: removed.name },
+          ),
+          "success",
+        );
       } catch (error) {
         if (state.finishing) return;
         if (error.status === 401) {
@@ -1118,6 +1372,52 @@
       }
     }
 
+    async function startRound() {
+      if (state.startingRound || state.starting || !state.session || state.session.round) {
+        return;
+      }
+
+      state.startingRound = true;
+      state.error = null;
+      render();
+
+      try {
+        const data = await requestJson("/api/admin/session/round", { method: "POST" });
+        if (state.finishing) return;
+
+        state.seq += 1;
+        applySessionData(data);
+        state.lastUpdated = new Date();
+        state.loading = false;
+        state.error = null;
+        showToast(
+          t("admin.roundStartedToast", {
+            name: data.session.round.currentPlayerName,
+          }),
+          "success",
+        );
+      } catch (error) {
+        if (state.finishing) return;
+        if (error.status === 401) {
+          route();
+          return;
+        }
+
+        const key =
+          error.payload?.code === "playerCount"
+            ? "admin.roundPlayerCount"
+            : error.payload?.code === "roundActive"
+              ? "admin.roundAlreadyStarted"
+              : "admin.startRoundError";
+        showToast(t(key), "error");
+      } finally {
+        if (!state.finishing) {
+          state.startingRound = false;
+          render();
+        }
+      }
+    }
+
     async function copyRegistrationLink() {
       if (!state.session) return;
 
@@ -1134,6 +1434,7 @@
     }
 
     refs.startButton.addEventListener("click", requestStartSession);
+    refs.startRoundButton.addEventListener("click", startRound);
     refs.copyButton.addEventListener("click", copyRegistrationLink);
     refs.syncState.addEventListener("click", () => refresh());
 
@@ -1279,9 +1580,21 @@
       stopStatusPolling();
     };
 
-    function registrationStatusUrl(clientId) {
-      const path = `/api/register/session/${encodeURIComponent(sessionId)}`;
-      return clientId ? `${path}?${new URLSearchParams({ clientId })}` : path;
+    let redirecting = false;
+
+    function sessionStatusUrl() {
+      return `/api/register/session/${encodeURIComponent(sessionId)}`;
+    }
+
+    function clientStateUrl(registration) {
+      return clientStateEndpoint(sessionId, registration.clientId);
+    }
+
+    function goToGame() {
+      if (disposed || redirecting) return;
+      redirecting = true;
+      stopStatusPolling();
+      window.location.assign(`/client/game?session=${encodeURIComponent(sessionId)}`);
     }
 
     function showRegistrationClosed(error) {
@@ -1307,7 +1620,11 @@
 
         statusRequestInFlight = true;
         try {
-          await requestJson(registrationStatusUrl(registration.clientId));
+          const state = await requestJson(clientStateUrl(registration));
+          if (disposed) return;
+          if (state.round) {
+            goToGame();
+          }
         } catch (error) {
           if (disposed) return;
           if (error.status === 404) {
@@ -1316,7 +1633,7 @@
         } finally {
           statusRequestInFlight = false;
         }
-      }, 5000);
+      }, 2000);
     }
 
     function renderLoading() {
@@ -1480,11 +1797,48 @@
             message: registration.message,
           };
           saveRegistration(saved);
+
+          try {
+            const state = await requestJson(clientStateUrl(saved));
+            if (disposed) return;
+            if (state.round) {
+              goToGame();
+              return;
+            }
+          } catch (error) {
+            if (disposed) return;
+            if (error.status === 404) {
+              showRegistrationClosed(error);
+              return;
+            }
+          }
+
           renderSuccess(saved, false);
         } catch (error) {
           if (disposed) return;
 
           if (error.status === 409) {
+            const code = error.payload?.code;
+
+            if (code === "duplicateClient") {
+              showFormError(t("client.duplicateClient"));
+              setSubmitting(false);
+              input.focus();
+              return;
+            }
+
+            if (code === "sessionFull") {
+              renderNotice({
+                kicker: t("client.sessionFullKicker"),
+                title: t("client.sessionFullTitle"),
+                description: t("client.sessionFullCopy"),
+                icon: "clock",
+                tone: "expired",
+                action: { label: t("common.tryAgain"), onClick: init },
+              });
+              return;
+            }
+
             clearRegistration();
             renderNotice({
               kicker: t("client.inviteMissingKicker"),
@@ -1579,8 +1933,18 @@
       renderLoading();
 
       try {
-        await requestJson(registrationStatusUrl(saved?.clientId));
-        if (disposed) return;
+        if (saved) {
+          const state = await requestJson(clientStateUrl(saved));
+          if (disposed) return;
+          if (state.round) {
+            goToGame();
+            return;
+          }
+        } else {
+          await requestJson(sessionStatusUrl());
+          if (disposed) return;
+        }
+
         if (saved) {
           renderSuccess(saved, true);
         } else {
@@ -1613,6 +1977,482 @@
     }
 
     init();
+  }
+
+  function gameShellMarkup() {
+    return `
+      <div class="game-page">
+        <header class="game-topbar">
+          <div class="game-brand" aria-label="${t("brand.sessionControl")}">
+            <span class="game-brand-mark" aria-hidden="true">R</span>
+            <span class="game-brand-name">Romme</span>
+            <span class="game-round-chip" id="game-round-chip"></span>
+          </div>
+          <div class="game-topbar-actions">
+            <span class="game-session-chip" id="game-session-chip"></span>
+            ${languageSwitchMarkup()}
+          </div>
+        </header>
+
+        <main class="game-layout" id="main">
+          <aside class="player-rail" id="player-rail" aria-label="${t("game.playersAria")}"></aside>
+
+          <section class="table-area" aria-label="${t("game.tableAria")}">
+            <div class="table-watermark" aria-hidden="true">Romme</div>
+            <div class="table-tiles" id="table-tiles" role="list"></div>
+          </section>
+
+          <aside class="action-rail" aria-label="${t("game.actionsAria")}">
+            <div class="sort-rail">
+              <button class="sort-button" id="sort-runs" type="button" aria-label="${t("game.sortRuns")}" title="${t("game.sortRuns")}">
+                <span class="sort-digits" aria-hidden="true">789</span>
+                <span class="sort-label">${t("game.sortRunsShort")}</span>
+              </button>
+              <button class="sort-button" id="sort-groups" type="button" aria-label="${t("game.sortGroups")}" title="${t("game.sortGroups")}">
+                <span class="sort-digits" aria-hidden="true">777</span>
+                <span class="sort-label">${t("game.sortGroupsShort")}</span>
+              </button>
+            </div>
+
+            <div class="action-bottom">
+              <div class="pool-pill" title="${t("game.pool")}">
+                <span class="pool-icon" aria-hidden="true">${ICONS.tileStack}</span>
+                <span class="pool-copy"><span>${t("game.pool")}</span><strong id="pool-count">–</strong></span>
+              </div>
+              <button class="turn-check" id="turn-check" type="button" aria-label="${t("game.finishTurn")}" hidden>${ICONS.check}</button>
+            </div>
+          </aside>
+
+          <section class="rack-area" id="rack-area">
+            <div class="rack-scroll">
+              <div class="rack" id="rack" role="list" aria-label="${t("game.rackAria")}"></div>
+            </div>
+          </section>
+
+          <div class="game-overlay" id="game-overlay" hidden>
+            <div class="game-overlay-card" role="status">
+              <span class="game-overlay-icon" id="game-overlay-icon" aria-hidden="true"></span>
+              <p class="game-overlay-kicker" id="game-overlay-kicker"></p>
+              <h2 id="game-overlay-title"></h2>
+              <p class="game-overlay-copy" id="game-overlay-copy"></p>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+  }
+
+  function renderGameNotice({ kicker, title, description, icon = "unplug", action }) {
+    document.title = t("meta.gameTitle");
+    app.innerHTML = `
+      <div class="game-page game-page--notice">
+        <header class="game-topbar">
+          <div class="game-brand" aria-label="${t("brand.sessionControl")}">
+            <span class="game-brand-mark" aria-hidden="true">R</span>
+            <span class="game-brand-name">Romme</span>
+          </div>
+          <div class="game-topbar-actions">${languageSwitchMarkup()}</div>
+        </header>
+
+        <main class="game-notice-main">
+          <section class="game-notice-card">
+            <span class="game-notice-icon" id="game-notice-icon" aria-hidden="true"></span>
+            <p class="eyebrow" id="game-notice-kicker"></p>
+            <h1 id="game-notice-title"></h1>
+            <p class="game-notice-copy" id="game-notice-copy"></p>
+            <button class="btn btn-secondary" id="game-notice-action" type="button" hidden></button>
+          </section>
+        </main>
+      </div>
+    `;
+    bindLanguageSwitch();
+
+    document.getElementById("game-notice-icon").innerHTML = ICONS[icon] || ICONS.unplug;
+    document.getElementById("game-notice-kicker").textContent = kicker;
+    document.getElementById("game-notice-title").textContent = title;
+    document.getElementById("game-notice-copy").textContent = description;
+
+    const actionButton = document.getElementById("game-notice-action");
+    if (action) {
+      actionButton.hidden = false;
+      actionButton.textContent = action.label;
+      actionButton.addEventListener("click", action.onClick);
+    }
+  }
+
+  function mountGame() {
+    const sessionId = new URLSearchParams(window.location.search).get("session");
+    const saved = sessionId && isUuid(sessionId) ? loadRegistration(sessionId) : null;
+
+    if (!sessionId || !isUuid(sessionId)) {
+      renderGameNotice({
+        kicker: t("client.inviteMissingKicker"),
+        title: t("client.invalidTitle"),
+        description: t("client.invalidCopy"),
+        icon: "unplug",
+      });
+      return;
+    }
+
+    if (!saved) {
+      window.location.replace(
+        `/client/register?session=${encodeURIComponent(sessionId)}`,
+      );
+      return;
+    }
+
+    document.title = t("meta.gameTitle");
+    app.innerHTML = gameShellMarkup();
+    bindLanguageSwitch();
+
+    const refs = {
+      playerRail: document.getElementById("player-rail"),
+      tableTiles: document.getElementById("table-tiles"),
+      rack: document.getElementById("rack"),
+      rackArea: document.getElementById("rack-area"),
+      gameRoundChip: document.getElementById("game-round-chip"),
+      gameSessionChip: document.getElementById("game-session-chip"),
+      poolCount: document.getElementById("pool-count"),
+      sortRuns: document.getElementById("sort-runs"),
+      sortGroups: document.getElementById("sort-groups"),
+      turnCheck: document.getElementById("turn-check"),
+      overlay: document.getElementById("game-overlay"),
+      overlayIcon: document.getElementById("game-overlay-icon"),
+      overlayKicker: document.getElementById("game-overlay-kicker"),
+      overlayTitle: document.getElementById("game-overlay-title"),
+      overlayCopy: document.getElementById("game-overlay-copy"),
+    };
+
+    let disposed = false;
+    let data = null;
+    let rack = [];
+    let rackOrder = loadRackOrder(sessionId, saved.clientId);
+    let pollTimer = null;
+    let clockTimer = null;
+    let requestInFlight = false;
+    let turnBase = 0;
+    let turnSyncedAt = performance.now();
+    let currentTurnPlayerName = "";
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function stopClock() {
+      if (clockTimer !== null) {
+        window.clearInterval(clockTimer);
+        clockTimer = null;
+      }
+    }
+
+    teardown = () => {
+      disposed = true;
+      stopPolling();
+      stopClock();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+
+    function showGameOverlay({ kicker, title, copy, icon, loading = false }) {
+      refs.overlay.hidden = false;
+      refs.overlay.classList.toggle("is-loading", loading);
+      refs.overlayIcon.innerHTML = icon || "";
+      refs.overlayKicker.textContent = kicker;
+      refs.overlayTitle.textContent = title;
+      refs.overlayCopy.textContent = copy;
+    }
+
+    function hideGameOverlay() {
+      refs.overlay.hidden = true;
+      refs.overlay.classList.remove("is-loading");
+    }
+
+    function updateClockText() {
+      if (!data?.round) return;
+      const clock = refs.playerRail.querySelector(
+        ".player-card.is-current .turn-clock",
+      );
+      if (!clock) return;
+
+      const seconds = Math.max(
+        0,
+        turnBase + Math.floor((performance.now() - turnSyncedAt) / 1000),
+      );
+      clock.textContent = String(seconds);
+      clock.setAttribute(
+        "aria-label",
+        t("game.turnClockAria", {
+          name: currentTurnPlayerName,
+          seconds,
+        }),
+      );
+    }
+
+    function syncTurnClock(round) {
+      turnBase = round?.turnElapsedSeconds ?? 0;
+      turnSyncedAt = performance.now();
+      currentTurnPlayerName = round?.currentPlayerName ?? "";
+      updateClockText();
+    }
+
+    function renderPlayerRail() {
+      const players = Array.isArray(data?.players) ? data.players : [];
+      const self = players.find((player) => player.isSelf);
+      const ordered = [
+        ...players.filter((player) => !player.isSelf),
+        ...(self ? [self] : []),
+      ];
+      const round = data?.round;
+
+      const cards = ordered.map((player, index) => {
+        const card = document.createElement("div");
+        card.className = "player-card";
+        if (player.isSelf) card.classList.add("is-self");
+        if (player.isCurrentTurn) card.classList.add("is-current");
+        if (round && player.tileCount === 0) card.classList.add("is-waiting");
+
+        const avatarWrap = document.createElement("div");
+        avatarWrap.className = "player-avatar-wrap";
+
+        const avatar = document.createElement("span");
+        avatar.className = `game-avatar avatar-tone-${index % 5}`;
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.textContent = gameInitials(player.name);
+        avatarWrap.appendChild(avatar);
+
+        if (player.isCurrentTurn) {
+          const clock = document.createElement("span");
+          clock.className = "turn-clock";
+          clock.textContent = "0";
+          avatarWrap.appendChild(clock);
+        }
+
+        const namePill = document.createElement("span");
+        namePill.className = "player-name-pill";
+        namePill.title = player.name;
+
+        const name = document.createElement("span");
+        name.className = "player-name-text";
+        name.textContent = player.name;
+        namePill.appendChild(name);
+
+        const hand = document.createElement("span");
+        hand.className = "player-hand";
+        const handIcon = document.createElement("span");
+        handIcon.className = "player-hand-icon";
+        handIcon.innerHTML = ICONS.tileStack;
+        const handCount = document.createElement("span");
+        handCount.textContent = String(player.tileCount);
+        hand.append(handIcon, handCount);
+        namePill.appendChild(hand);
+
+        card.append(avatarWrap, namePill);
+
+        if (player.isSelf) {
+          const badge = document.createElement("span");
+          badge.className = "player-self-badge";
+          badge.textContent = t("game.you");
+          card.appendChild(badge);
+        }
+        if (round && player.tileCount === 0) {
+          const badge = document.createElement("span");
+          badge.className = "player-waiting-badge";
+          badge.textContent = t("game.waiting");
+          card.appendChild(badge);
+        }
+
+        return card;
+      });
+
+      refs.playerRail.replaceChildren(...cards);
+      updateClockText();
+    }
+
+    function renderTable() {
+      const table = data?.round?.table ?? [];
+      refs.tableTiles.replaceChildren(
+        ...table.map((tile) => createTileElement(tile, "game-tile--table")),
+      );
+    }
+
+    function renderRack() {
+      refs.rack.replaceChildren(
+        ...rack.map((tile) => createTileElement(tile)),
+      );
+      const hasRack = Boolean(data?.round) && !data.round.waiting;
+      refs.sortRuns.disabled = !hasRack || rack.length === 0;
+      refs.sortGroups.disabled = !hasRack || rack.length === 0;
+
+      window.requestAnimationFrame(() => {
+        const scroll = refs.rack.parentElement;
+        refs.rackArea.classList.toggle(
+          "is-scrollable",
+          Boolean(scroll && refs.rack.scrollWidth > scroll.clientWidth),
+        );
+      });
+    }
+
+    function updateCheckButton() {
+      const round = data?.round;
+      refs.turnCheck.hidden = !(
+        round &&
+        !round.waiting &&
+        round.isCurrentPlayer
+      );
+    }
+
+    function updateOverlay() {
+      const round = data?.round;
+
+      if (!round) {
+        showGameOverlay({
+          kicker: t("game.waitingKicker"),
+          title: t("game.waitingHostTitle"),
+          copy: t("game.waitingHostCopy"),
+          icon: ICONS.clock,
+        });
+        return;
+      }
+
+      if (round.waiting) {
+        showGameOverlay({
+          kicker: t("game.waitingKicker"),
+          title: t("game.waitingNextRoundTitle"),
+          copy: t("game.waitingNextRoundCopy"),
+          icon: ICONS.clock,
+        });
+        return;
+      }
+
+      hideGameOverlay();
+    }
+
+    function render() {
+      if (!data) return;
+
+      const round = data.round;
+      refs.gameRoundChip.textContent = round
+        ? t("game.roundLabel", { number: round.number })
+        : t("game.lobby");
+      refs.gameSessionChip.textContent = t("client.sessionShort", {
+        id: shortSessionId(data.sessionId),
+      });
+      refs.poolCount.textContent = round ? String(round.poolTileCount) : "–";
+
+      renderPlayerRail();
+      renderTable();
+
+      if (round && !round.waiting) {
+        rack = applyRackOrder(round.rack, rackOrder);
+        refs.rackArea.hidden = false;
+      } else {
+        rack = [];
+        refs.rackArea.hidden = true;
+      }
+
+      renderRack();
+      updateCheckButton();
+      updateOverlay();
+      syncTurnClock(round);
+    }
+
+    async function refresh({ quiet = false } = {}) {
+      if (requestInFlight || disposed) return;
+      requestInFlight = true;
+
+      try {
+        const state = await requestJson(
+          clientStateEndpoint(sessionId, saved.clientId),
+        );
+        if (disposed) return;
+        data = state;
+        render();
+      } catch (error) {
+        if (disposed) return;
+
+        if (error.status === 404) {
+          stopPolling();
+          stopClock();
+          clearRegistration();
+          const removed = error.payload?.code === "clientRemoved";
+          renderGameNotice({
+            kicker: removed ? t("client.removedKicker") : t("client.sessionEndedKicker"),
+            title: removed ? t("client.removedTitle") : t("client.sessionEndedTitle"),
+            description: removed ? t("client.removedCopy") : t("client.sessionEndedCopy"),
+            icon: removed ? "unplug" : "clock",
+            action: removed
+              ? {
+                  label: t("game.registerAgain"),
+                  onClick: () =>
+                    window.location.assign(
+                      `/client/register?session=${encodeURIComponent(sessionId)}`,
+                    ),
+                }
+              : undefined,
+          });
+          return;
+        }
+
+        if (!data) {
+          stopPolling();
+          stopClock();
+          renderGameNotice({
+            kicker: t("client.inviteMissingKicker"),
+            title: t("client.unreachableTitle"),
+            description: t("client.unreachableCopy"),
+            icon: "unplug",
+            action: { label: t("common.tryAgain"), onClick: () => route() },
+          });
+        } else if (!quiet) {
+          showToast(t("client.unreachableCopy"), "error");
+        }
+      } finally {
+        requestInFlight = false;
+      }
+    }
+
+    function onVisibilityChange() {
+      if (!document.hidden) refresh({ quiet: true });
+    }
+
+    refs.sortRuns.addEventListener("click", () => {
+      if (rack.length === 0) return;
+      rack = sortRackRuns(rack);
+      rackOrder = rack.map((tile) => tile.id);
+      saveRackOrder(sessionId, saved.clientId, rack);
+      renderRack();
+    });
+
+    refs.sortGroups.addEventListener("click", () => {
+      if (rack.length === 0) return;
+      rack = sortRackGroups(rack);
+      rackOrder = rack.map((tile) => tile.id);
+      saveRackOrder(sessionId, saved.clientId, rack);
+      renderRack();
+    });
+
+    refs.turnCheck.addEventListener("click", () => {
+      showToast(t("game.movingSoon"), "info");
+    });
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    clockTimer = window.setInterval(updateClockText, 250);
+
+    showGameOverlay({
+      kicker: t("game.loadingKicker"),
+      title: t("game.loadingTitle"),
+      copy: t("game.loadingCopy"),
+      icon: '<span class="game-spinner"></span>',
+      loading: true,
+    });
+
+    pollTimer = window.setInterval(() => {
+      if (!document.hidden) refresh({ quiet: true });
+    }, 3000);
+
+    refresh();
   }
 
   function mountNotFound() {

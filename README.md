@@ -1,11 +1,14 @@
 # Romme
 
 Romme is a live, in-memory server for playing Rummikub-style rounds with a room full of
-players. This repository is at **step one**: the host console and the player
-registration are implemented. The gameplay client and the round-master flow come later.
+players. The host console, player registration, round start, and the game screen are
+implemented. Tile moving, meld validation, and turn completion come in later steps.
 
 The host opens `/admin`, starts a session, and shares a QR code. Players scan it, enter
-their name, and appear on the host's roster with a server-assigned score. There is
+their name, and appear on the host's roster. Once two to four players are registered,
+the host starts the round: every player receives 14 hidden tiles and a random player
+takes the first turn. Players then see the dark game table with the roster on the left,
+their own rack at the bottom, a running turn clock, and the sort controls. There is
 exactly one session at a time; starting a new session deletes the previous one and all
 of its players. The complete interface is available in English and German.
 
@@ -50,7 +53,21 @@ binary.
 4. The admin roster refreshes automatically and shows every registered player. The host
    can remove a player after a confirmation dialog; removal deletes the player's roster
    entry, score, and access. The player has to scan the current QR code to rejoin.
-5. Session data is held only in RAM. Restarting the server clears the session. Starting
+5. Once two to four players are registered, the host presses **Start round**. The server
+   shuffles the complete 106-tile set (104 numbered tiles and 2 Jokers), deals 14 tiles
+   to each player, and keeps the rest in the pool. The first player is chosen at random;
+   later players follow in registration order once turn ending is implemented.
+6. Each player moves to `/client/game`, where all players appear on the left with the
+   client's own player at the bottom. The current turn is marked by a clock counting
+   seconds upward in the centre of that player's avatar; there is no time limit. The
+   player's 14 tiles sit in the wooden rack at the bottom. **789** sorts runs by colour
+   and **777** sorts groups by number; the chosen order is remembered locally.
+7. The green check button appears when it is that player's turn. It is a placeholder in
+   this step: tile moving, turn completion, and rules validation are added later.
+8. Players registering after the deal do not join the current round; they see a waiting
+   screen and will be included in the next round. Before a round starts, registration is
+   capped at four players.
+9. Session data is held only in RAM. Restarting the server clears the session. Starting
    a new session also deletes the previous session and every registration belonging to
    it, so old QR codes and links stop working.
 
@@ -113,10 +130,12 @@ to an untrusted network.
 | `GET` | `/api/admin/auth` | Report whether the current request has a valid admin session. |
 | `GET` | `/api/admin/session` | The active session with its creation timestamp and clients, or `null`. Requires admin auth. |
 | `POST` | `/api/admin/session` | Start a new session, deleting the previous one. Requires admin auth. |
+| `POST` | `/api/admin/session/round` | Deal 14 tiles to every player and start round one with a random first player. Requires admin auth. |
 | `GET` | `/api/admin/session/qr.svg` | SVG QR code for the active session's registration URL. Requires admin auth. |
 | `DELETE` | `/api/admin/session/clients/<uuid>` | Remove a client from the active session. Requires admin auth. |
 | `GET` | `/api/register/session/<uuid>` | Validate that a registration session is still active. Pass `?clientId=<uuid>` to also verify that the device is still registered. |
 | `POST` | `/api/register` | Register a client with `{ "sessionId", "clientId", "name" }`. |
+| `GET` | `/api/client/state?sessionId=<uuid>&clientId=<uuid>` | Game state for one client: roster, turn clock, pool count, table, and that client's private rack. |
 
 `POST /api/register` returns `201 Created` with the stored client's name, UUID, score,
 greeting, and confirmation message. Sessions carry a `createdAt` timestamp. Starting a
@@ -124,8 +143,15 @@ new session returns `terminatedSessionId` for the previous session, if there was
 Stale sessions return `409 Conflict`; invalid payloads return `400 Bad Request`; missing
 or expired admin authentication returns `401 Unauthorized`. A registration check for a
 session that has ended returns `404` with code `sessionEnded`; a check for a removed
-device returns `404` with code `clientRemoved`. The registration page polls this check
-and switches to an explanatory notice when the session ends or the player is removed.
+device returns `404` with code `clientRemoved`. Before a round starts, a fifth
+registration returns `409` with code `sessionFull`; after the deal, additional players
+may register and wait.
+
+`GET /api/client/state` is the game view for one device. It returns every player's name,
+score, and tile count, but only the requesting client's own rack. The round carries the
+current player, the turn start time and elapsed seconds, the pool size, and the table.
+`POST /api/admin/session/round` requires two to four players and deals 14 unique tiles
+to each from a freshly shuffled 106-tile set.
 
 ## Tests
 
@@ -135,8 +161,10 @@ cargo test
 
 The integration tests exercise administrator authentication (including cookie
 attributes and rate limiting), session creation and replacement, registration,
-duplicate and stale registration rejection, roster data, removal, session validation,
-QR generation, and SPA asset delivery including the English/German translation catalog.
+duplicate and stale registration rejection, the four-player lobby cap, round start,
+the 14-tile deal and unique tile distribution, private rack visibility, random starting
+player, late joiners, turn data, removal during a round, round cancellation, QR
+generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout
 
@@ -147,7 +175,7 @@ fly.toml             Fly.io app configuration (single machine, Frankfurt)
 src/lib.rs           Axum app, in-memory session state, REST handlers, security headers
 src/main.rs          Server bootstrap and graceful shutdown
 web/index.html       SPA shell
-web/app.js           Client-side router, admin console, and registration view
+web/app.js           Client-side router, admin console, registration, and game screen
 web/i18n.js          English and German UI translations
 web/styles.css       Responsive design for desktop and mobile
 tests/api.rs         HTTP integration tests

@@ -138,6 +138,30 @@ async fn register_player(app: &Router, session_id: &str, name: &str) -> Uuid {
     client_id
 }
 
+async fn start_round(app: &Router) -> Value {
+    let (status, json) = request_json(app, Method::POST, "/api/admin/session/round", None).await;
+    assert_eq!(status, StatusCode::OK);
+    json["session"]["round"].clone()
+}
+
+async fn client_state(app: &Router, session_id: &str, client_id: Uuid) -> (StatusCode, Value) {
+    request_json(
+        app,
+        Method::GET,
+        &format!("/api/client/state?sessionId={session_id}&clientId={client_id}"),
+        None,
+    )
+    .await
+}
+
+fn tile_ids(rack: &Value) -> Vec<String> {
+    rack.as_array()
+        .expect("rack should be an array")
+        .iter()
+        .map(|tile| tile["id"].as_str().expect("tile id").to_owned())
+        .collect()
+}
+
 #[tokio::test]
 async fn starts_without_an_active_session() {
     let app = test_app();
@@ -172,6 +196,7 @@ async fn admin_routes_require_authentication() {
         (Method::GET, "/api/admin/session"),
         (Method::POST, "/api/admin/session"),
         (Method::GET, "/api/admin/session/qr.svg"),
+        (Method::POST, "/api/admin/session/round"),
         (
             Method::DELETE,
             "/api/admin/session/clients/00000000-0000-0000-0000-000000000000",
@@ -309,6 +334,7 @@ async fn rebuilding_a_session_deletes_the_previous_session_and_its_players() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["terminatedSessionId"], first_id);
     assert_eq!(created["session"]["clients"], json!([]));
+    assert_eq!(created["session"]["round"], Value::Null);
 
     let second_id = created["session"]["id"].as_str().unwrap();
     assert_ne!(second_id, first_id);
@@ -578,6 +604,16 @@ async fn serves_the_spa_and_both_language_catalogs() {
         "text/html; charset=utf-8"
     );
 
+    for path in ["/client", "/client/game"] {
+        let (status, headers, _) = send_request(&app, Method::GET, path, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8",
+            "{path}"
+        );
+    }
+
     let (status, _, body) = send_request(&app, Method::GET, "/assets/app.js", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let app_js = String::from_utf8_lossy(&body);
@@ -649,4 +685,284 @@ async fn applies_security_headers_and_disables_api_caching() {
     );
     assert_eq!(headers.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
     assert_eq!(headers.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
+}
+
+#[tokio::test]
+async fn starts_a_round_and_deals_fourteen_hidden_tiles_to_every_player() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+        register_player(&app, &session_id, "Linus").await,
+        register_player(&app, &session_id, "Margaret").await,
+    ];
+
+    let round = start_round(&app).await;
+    assert_eq!(round["number"], 1);
+    assert_eq!(round["participantCount"], 4);
+    assert_eq!(round["tableTileCount"], 0);
+    assert_eq!(round["poolTileCount"], 50);
+    let current_player_id = round["currentPlayerId"].as_str().unwrap();
+    assert!(players.iter().any(|id| id.to_string() == current_player_id));
+
+    let admin = admin_session(&app).await;
+    let clients = admin["session"]["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 4);
+    for client in clients {
+        assert_eq!(client["tileCount"], 14);
+    }
+
+    let mut all_tile_ids = Vec::new();
+    let mut current_turns = 0;
+    for player in players {
+        let (status, state) = client_state(&app, &session_id, player).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let round = &state["round"];
+        assert_eq!(round["waiting"], false);
+        assert_eq!(round["rack"].as_array().unwrap().len(), 14);
+        assert_eq!(round["table"], json!([]));
+        assert_eq!(round["poolTileCount"], 50);
+        assert!(round["turnStartedAt"].as_u64().unwrap() > 0);
+        assert!(round["turnElapsedSeconds"].as_u64().is_some());
+
+        let players_view = state["players"].as_array().unwrap();
+        assert_eq!(players_view.len(), 4);
+        for entry in players_view {
+            assert!(entry.get("rack").is_none(), "other racks must stay hidden");
+            assert!(entry["tileCount"].as_u64().is_some());
+        }
+
+        if round["isCurrentPlayer"].as_bool().unwrap() {
+            current_turns += 1;
+        }
+
+        let ids = tile_ids(&round["rack"]);
+        assert_eq!(ids.len(), 14);
+        all_tile_ids.extend(ids);
+    }
+
+    assert_eq!(current_turns, 1);
+    let unique = all_tile_ids
+        .iter()
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(unique.len(), 56, "each dealt tile must be unique");
+}
+
+#[tokio::test]
+async fn a_round_needs_at_least_two_players() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+    register_player(&app, session_id, "Ada").await;
+
+    let (status, json) = request_json(&app, Method::POST, "/api/admin/session/round", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "playerCount");
+}
+
+#[tokio::test]
+async fn registration_is_capped_at_four_before_a_round() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+
+    for name in ["Ada", "Grace", "Linus", "Margaret"] {
+        register_player(&app, session_id, name).await;
+    }
+
+    let fifth = Uuid::new_v4();
+    let (status, json) = request_json(
+        &app,
+        Method::POST,
+        "/api/register",
+        Some(registration_body(session_id, fifth, "Barbara")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["code"], "sessionFull");
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["clients"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn late_registrants_wait_for_the_next_round() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    let grace = register_player(&app, &session_id, "Grace").await;
+
+    let round = start_round(&app).await;
+    assert!(round["currentPlayerId"].as_str().is_some());
+
+    let linus = register_player(&app, &session_id, "Linus").await;
+    let (status, state) = client_state(&app, &session_id, linus).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["round"]["waiting"], true);
+    assert_eq!(state["round"]["rack"], json!([]));
+    assert_eq!(state["round"]["isCurrentPlayer"], false);
+
+    let players = state["players"].as_array().unwrap();
+    assert_eq!(players.len(), 3);
+    let linus_view = players
+        .iter()
+        .find(|entry| entry["name"] == "Linus")
+        .unwrap();
+    assert_eq!(linus_view["tileCount"], 0);
+    assert_eq!(linus_view["isCurrentTurn"], false);
+
+    // Both original participants keep their hands.
+    for player in [ada, grace] {
+        let (status, state) = client_state(&app, &session_id, player).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
+    }
+}
+
+#[tokio::test]
+async fn a_round_cannot_be_started_twice() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+    register_player(&app, session_id, "Ada").await;
+    register_player(&app, session_id, "Grace").await;
+
+    start_round(&app).await;
+
+    let (status, json) = request_json(&app, Method::POST, "/api/admin/session/round", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["code"], "roundActive");
+}
+
+#[tokio::test]
+async fn removing_a_player_during_a_round_updates_the_remaining_hands() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    let grace = register_player(&app, &session_id, "Grace").await;
+    let linus = register_player(&app, &session_id, "Linus").await;
+
+    start_round(&app).await;
+
+    let (status, removed) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/session/clients/{linus}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed["roundCanceled"], false);
+    assert_eq!(removed["session"]["round"]["participantCount"], 2);
+
+    let (status, state) = client_state(&app, &session_id, linus).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(state["code"], "clientRemoved");
+
+    for player in [ada, grace] {
+        let (status, state) = client_state(&app, &session_id, player).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
+        assert_eq!(state["players"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn removing_down_to_one_player_cancels_the_round() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    let grace = register_player(&app, &session_id, "Grace").await;
+
+    start_round(&app).await;
+
+    let (status, removed) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/session/clients/{grace}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed["roundCanceled"], true);
+    assert_eq!(removed["session"]["round"], Value::Null);
+    assert_eq!(removed["session"]["clients"][0]["tileCount"], 0);
+
+    let (status, state) = client_state(&app, &session_id, ada).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["round"], Value::Null);
+    assert_eq!(state["players"][0]["tileCount"], 0);
+}
+
+#[tokio::test]
+async fn client_state_rejects_unknown_sessions_and_players() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap();
+    let ada = register_player(&app, session_id, "Ada").await;
+
+    let (status, json) = client_state(&app, &Uuid::new_v4().to_string(), ada).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["code"], "sessionEnded");
+
+    let (status, json) = client_state(&app, session_id, Uuid::new_v4()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["code"], "clientRemoved");
+}
+
+#[tokio::test]
+async fn removing_the_current_player_hands_the_turn_to_another_player() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+        register_player(&app, &session_id, "Linus").await,
+    ];
+
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap().to_owned();
+    let removed = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() == current_id)
+        .expect("the current player must be a registered player");
+
+    let (status, removed_session) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/admin/session/clients/{removed}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed_session["roundCanceled"], false);
+
+    let new_round = &removed_session["session"]["round"];
+    assert_eq!(new_round["participantCount"], 2);
+    let new_current = new_round["currentPlayerId"].as_str().unwrap();
+    assert_ne!(new_current, current_id);
+    assert!(
+        players
+            .iter()
+            .any(|player| player.to_string() == new_current)
+    );
+
+    let (status, state) = client_state(&app, &session_id, removed).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(state["code"], "clientRemoved");
+
+    for player in players.iter().filter(|player| **player != removed) {
+        let (status, state) = client_state(&app, &session_id, *player).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["round"]["currentPlayerId"], new_current);
+        assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
+    }
 }

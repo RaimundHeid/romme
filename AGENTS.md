@@ -78,13 +78,9 @@ The game ends when a player plays all tiles from their rack.
 The winner scores the sum of all opponents' tiles left on their racks. Each opponent
 subtracts the value of their own remaining tiles.
 
-## Step one scope
+## Current implementation status
 
-Step one ports the **user registration** from the sister project `../lexikonspiel` and
-implements the **admin page** only. The gameplay/client interface and the round-master
-button are intentionally not part of step one.
-
-Implemented:
+### Step one — user registration and admin console (done)
 
 - One in-memory game session at a time. Starting a new session from the admin console
   deletes the previous session and all of its data, including players.
@@ -101,21 +97,63 @@ Implemented:
 - Admin roster listing every registered player with name, UUID, and score; the roster
   refreshes automatically. The administrator can remove a player after a confirmation
   dialog, which revokes their access and removes their roster entry and score. The
-  registration page polls the registration status and shows an explanatory notice when
-  the session ends or the player is removed.
+  registration page polls its client state and shows an explanatory notice when the
+  session ends or the player is removed.
 - English and German user interfaces with an EN/DE switch in the upper right corner.
   The choice is remembered between visits. New GUI text must be added to both language
   catalogs, and server error messages must not be shown untranslated.
 
-Deliberately left out for now: rounds, tile racks, tile pool, melds, Joker handling,
-scoring of the Rummikub game, the client gameplay interface, the scoreboard view, and
-the "Round master" button.
+### Step two — start of a round and game screen (this step)
+
+- A round has **2–4 players**. Before a round starts, registration is capped at four
+  players; the fifth registration is rejected. After a round starts, further players may
+  register but **wait for the next round**: they receive no tiles and see a waiting
+  screen.
+- The administrator starts the round from the admin console. The server shuffles the
+  complete 106-tile set, deals **14 random tiles** to every player, and keeps the
+  remaining tiles in the pool. The **first player is chosen at random**; subsequent
+  turns follow registration order once turn ending is implemented.
+- The client game screen shows all registered players on the left, with the client's
+  own player at the bottom. Each player sees only their own rack; other players expose
+  only their name, score, and tile count. The player whose turn it is has a clock in the
+  centre of their avatar. There are no time limits, so the clock counts seconds upward.
+- The rack is at the bottom centre. **789** sorts it as runs: colours grouped together,
+  numbers ascending within each colour. **777** sorts it as groups: numbers grouped
+  together, colours within each number. Jokers go last. The chosen order is remembered
+  locally so polling does not reshuffle the rack.
+- The green check button appears to the right of the rack when it is that player's turn.
+  In this step it is a placeholder: tile moving, turn completion, and meld validation are
+  implemented later.
+- Deliberately not implemented yet: moving tiles from the rack to the table, rearranging
+  table tiles, drawing from the pool, validation of melds, the initial-meld 30-point
+  rule, turn ending, scoring, and subsequent rounds.
+
+## Client interface — target behaviour
+
+The following describes the finished client interface so later steps stay consistent.
+
+- All registered players are shown on the left, with the client's own player at the
+  bottom.
+- The remaining tiles of the current player are in the rack at the bottom centre. They
+  can be sorted with the **789** (runs by colour) and **777** (groups by number) buttons.
+- When it is a player's turn, the player can move a tile from their personal rack to the
+  table or reorder the tiles on the table. The player is free to move all tiles during
+  their turn.
+- A player's turn is indicated by a running clock in the centre of their avatar. There
+  are no time limits; the clock counts seconds upward.
+- When it is a player's turn, the button to the right of the rack shows a green check
+  sign. The player presses it when they are done moving tiles in the current turn.
+- When the check button is pressed and the state on the table is not compliant with the
+  rules, the initial state at the start of the player's turn is restored. The wrongly
+  placed tiles are briefly highlighted before the restore.
 
 ## Technical conventions
 
 - The server embeds the SPA assets in the binary; there is no separate static file
   server and no database.
 - Only one session exists at a time. `POST /api/admin/session` replaces it.
+- `POST /api/admin/session/round` deals the tiles and starts round one;
+  `GET /api/client/state` returns a client's private game view.
 - Session data is deleted when a new session is started or when the server restarts.
 - All administrative API routes (except login and the auth-status check) require a
   valid server-side admin session.
