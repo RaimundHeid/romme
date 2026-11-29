@@ -2374,12 +2374,16 @@
       return Math.min(58, Math.max(38, width * 0.0425));
     }
 
+    const RACK_COLUMNS = 7;
+
     function splitRackRows(tiles) {
-      const topCount = Math.ceil(tiles.length / 2);
-      return [tiles.slice(0, topCount), tiles.slice(topCount)];
+      return [
+        tiles.slice(0, RACK_COLUMNS),
+        tiles.slice(RACK_COLUMNS),
+      ];
     }
 
-    function computeRackTileWidth() {
+    function computeRackTileWidth(maxPerRow) {
       const baseWidth = baseRackTileWidth();
       const areaStyle = getComputedStyle(refs.rackArea);
       const rackStyle = getComputedStyle(refs.rack);
@@ -2391,15 +2395,14 @@
           parseFloat(rackStyle.paddingLeft) -
           parseFloat(rackStyle.paddingRight),
       );
-      const maxPerRow = Math.max(1, Math.ceil(rack.length / 2));
-      const gap = Math.max(2, baseWidth * 0.06);
+      const gap = Math.max(2, baseWidth * 0.08);
       const width = Math.min(
         baseWidth,
         (availableWidth - (maxPerRow - 1) * gap) / maxPerRow,
       );
 
       return {
-        width: Math.max(18, width),
+        width: Math.max(16, width),
         gap,
       };
     }
@@ -2571,7 +2574,13 @@
 
     function renderRack() {
       const [topTiles, bottomTiles] = splitRackRows(rack);
-      const sizing = computeRackTileWidth();
+      const sizing = computeRackTileWidth(
+        Math.max(
+          RACK_COLUMNS,
+          topTiles.length,
+          bottomTiles.length,
+        ),
+      );
       refs.rack.style.setProperty("--rack-tile-w", `${sizing.width}px`);
       refs.rack.style.setProperty("--rack-tile-gap", `${sizing.gap}px`);
 

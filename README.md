@@ -61,10 +61,11 @@ binary.
 6. Each player moves to `/client/game`, where all players appear on the left with the
    client's own player at the bottom. The current turn is marked by a clock counting
    seconds upward in the centre of that player's avatar; there is no time limit. The
-   player's 14 tiles sit in a full-width wooden rack at the bottom, arranged in two rows
-   (7 + 7 after the deal). The rack keeps its full width and two rows even when few tiles
-   remain. **789** sorts runs by colour and **777** sorts groups by number; the chosen
-   order is remembered locally.
+   player's 14 tiles sit in a black two-row rack at the bottom centre, between the player
+   avatar and the check control. Tiles stack from the upper left and continue on the
+   lower left after seven, so the deal is 7 + 7. The tray keeps its two rows and height
+   even when few tiles remain. **789** sorts runs by colour and **777** sorts groups by
+   number; the chosen order is remembered locally.
 7. Players drag single tiles between their rack and the table. Tiles snap into
    horizontal sets when dropped on or just beside another table tile, with a small snap
    radius; empty table space farther away starts a new set. Sets are re-packed into lines

@@ -3795,7 +3795,7 @@ a {
 }
 
 .player-rail {
-  grid-row: 1;
+  grid-row: 1 / -1;
   grid-column: 1;
   display: flex;
   flex-direction: column;
@@ -4055,7 +4055,7 @@ a {
 }
 
 .action-rail {
-  grid-row: 1;
+  grid-row: 1 / -1;
   grid-column: 3;
   display: flex;
   flex-direction: column;
@@ -4252,32 +4252,30 @@ a {
   position: relative;
   z-index: 3;
   grid-row: 2;
-  grid-column: 1 / -1;
-  padding: 0 26px calc(12px + env(safe-area-inset-bottom));
+  grid-column: 2;
+  min-width: 0;
+  padding: 0 10px calc(12px + env(safe-area-inset-bottom));
 }
 
 .rack {
   display: grid;
   grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: var(--rack-row-gap, 6px);
+  gap: var(--rack-row-gap, 5px);
   width: 100%;
-  padding: 12px 18px 9px;
-  border: 1px solid #6d3b19;
-  border-radius: 10px 10px 5px 5px;
-  background-color: #a56833;
-  background-image:
-    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.035) 0 2px, transparent 2px 8px),
-    linear-gradient(180deg, #c88a4d 0%, #a56732 20%, #8a4d22 100%);
+  padding: 10px 14px 8px;
+  border: 1px solid #262c35;
+  border-radius: 12px;
+  background: #05070a;
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.28),
-    inset 0 -12px 20px rgba(53, 25, 8, 0.35),
-    0 16px 28px rgba(0, 0, 0, 0.36);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -10px 18px rgba(0, 0, 0, 0.7),
+    0 14px 26px rgba(0, 0, 0, 0.38);
 }
 
 .rack-row {
   display: flex;
   align-items: center;
-  justify-content: space-evenly;
+  justify-content: flex-start;
   gap: var(--rack-tile-gap, 3px);
   width: 100%;
   min-height: calc(var(--rack-tile-w, 54px) / 0.71);
@@ -4801,7 +4799,7 @@ a {
   }
 
   .rack-area {
-    padding: 0 6px calc(6px + env(safe-area-inset-bottom));
+    padding: 0 4px calc(6px + env(safe-area-inset-bottom));
   }
 
   .table-hint {
@@ -4811,8 +4809,8 @@ a {
   }
 
   .rack {
-    gap: var(--rack-row-gap, 4px);
-    padding: 9px 9px 7px;
+    gap: var(--rack-row-gap, 3px);
+    padding: 8px 8px 6px;
   }
 
   .game-overlay {
