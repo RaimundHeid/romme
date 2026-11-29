@@ -2077,6 +2077,7 @@
                 <span class="pool-icon" aria-hidden="true">${ICONS.tileStack}</span>
                 <span class="pool-copy"><span>${t("game.pool")}</span><strong id="pool-count">–</strong></span>
               </div>
+              <button class="draw-button" id="draw-tile" type="button" aria-label="${t("game.drawTile")}" title="${t("game.drawTile")}" hidden>${ICONS.plus}</button>
               <button class="turn-check" id="turn-check" type="button" aria-label="${t("game.finishTurn")}" hidden>${ICONS.check}</button>
             </div>
           </aside>
@@ -2180,6 +2181,7 @@
       poolCount: document.getElementById("pool-count"),
       sortRuns: document.getElementById("sort-runs"),
       sortGroups: document.getElementById("sort-groups"),
+      drawButton: document.getElementById("draw-tile"),
       turnCheck: document.getElementById("turn-check"),
       overlay: document.getElementById("game-overlay"),
       overlayIcon: document.getElementById("game-overlay-icon"),
@@ -2601,6 +2603,18 @@
       refs.turnCheck.disabled = isChecking || isSaving || isDragging;
       refs.turnCheck.classList.toggle("is-busy", isChecking);
       refs.turnCheck.setAttribute("aria-busy", isChecking ? "true" : "false");
+
+      refs.drawButton.hidden = !show;
+      refs.drawButton.disabled =
+        !show ||
+        isChecking ||
+        isSaving ||
+        isDragging ||
+        (round?.poolTileCount ?? 0) <= 0;
+      refs.drawButton.setAttribute(
+        "aria-busy",
+        isSaving ? "true" : "false",
+      );
     }
 
     function canMoveTiles() {
@@ -3055,6 +3069,61 @@
       }
     }
 
+    async function drawTile() {
+      if (
+        !data?.round?.isCurrentPlayer ||
+        isChecking ||
+        isSaving ||
+        isDragging
+      ) {
+        return;
+      }
+      if ((data.round.poolTileCount ?? 0) <= 0) {
+        showToast(t("game.poolEmpty"), "info");
+        return;
+      }
+
+      isSaving = true;
+      updateCheckButton();
+
+      try {
+        const result = await requestJson("/api/client/draw", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            clientId: saved.clientId,
+          }),
+        });
+        if (disposed) return;
+
+        applyState(result.state);
+        showToast(
+          t("game.drewTile", {
+            tile: tileLabel(result.drawnTile),
+            name: result.state.round?.currentPlayerName ?? "",
+          }),
+          "success",
+        );
+      } catch (error) {
+        if (disposed) return;
+        isSaving = false;
+        showToast(
+          t(
+            error.payload?.code === "poolEmpty"
+              ? "game.poolEmpty"
+              : "game.drawError",
+          ),
+          "error",
+        );
+        await refresh({ quiet: true });
+      } finally {
+        if (!disposed) {
+          isSaving = false;
+          render();
+        }
+      }
+    }
+
     function highlightInvalidTiles(tileIds) {
       const invalid = new Set(tileIds);
       document.querySelectorAll(".game-tile").forEach((tileElement) => {
@@ -3207,6 +3276,7 @@
     });
 
     refs.turnCheck.addEventListener("click", checkTurn);
+    refs.drawButton.addEventListener("click", drawTile);
     refs.rack.addEventListener("pointerdown", onTilePointerDown);
     refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
     refs.rackScrollLeft.addEventListener("click", () => scrollRack(-1));

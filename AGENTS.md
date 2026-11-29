@@ -142,8 +142,13 @@ subtracts the value of their own remaining tiles.
   the set its highest value. On failure the turn-start table and rack are restored and
   the wrongly placed tiles are briefly highlighted. On success the turn passes to the
   next player in registration order and that player's clock starts.
-- Deliberately not implemented yet: empty-rack detection and winning, scoring, drawing
-  from the pool, time limits, and starting subsequent rounds.
+- The **+** button above the check button draws exactly one random tile from the pool
+  into the current player's rack and then passes the turn. Before drawing, the table and
+  rack are restored to the turn-start state, so drawing also works without placing a
+  tile, after a failed check, and after any rearrangements. Drawing is disabled when the
+  pool is empty.
+- Deliberately not implemented yet: empty-rack detection and winning, scoring, time
+  limits, and starting subsequent rounds.
 
 ## Client interface — target behaviour
 
@@ -163,6 +168,9 @@ The following describes the finished client interface so later steps stay consis
 - When the check button is pressed and the state on the table is not compliant with the
   rules, the initial state at the start of the player's turn is restored. The wrongly
   placed tiles are briefly highlighted before the restore.
+- A **+** button above the check button draws one tile from the pool, restores the
+  turn-start state, and passes the turn. It is usable without playing a tile and after a
+  failed check.
 - Table tiles are snap-connected into horizontal sets, kept at rack size whenever they
   fit, and only shrink when the table is too crowded for any arrangement.
 
@@ -175,7 +183,8 @@ The following describes the finished client interface so later steps stay consis
   `GET /api/client/state` returns a client's private game view.
 - `POST /api/client/move` replaces the table and current player's rack with a new
   partition of the turn's tiles; `POST /api/client/check` validates, restores, and/or
-  passes the turn.
+  passes the turn; `POST /api/client/draw` restores, draws one pool tile, and passes the
+  turn.
 - Session data is deleted when a new session is started or when the server restarts.
 - All administrative API routes (except login and the auth-status check) require a
   valid server-side admin session.

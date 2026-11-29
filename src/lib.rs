@@ -478,6 +478,125 @@ impl Session {
         Ok(())
     }
 
+    /// Restore the table and the current player's rack to the state they had at
+    /// the start of the turn. The tiles are looked up by ID from the current
+    /// table and rack, so all turn tiles must still be present.
+    fn restore_turn_start(&mut self, client_id: Uuid) -> Result<(), ApiError> {
+        let (table_snapshot, rack_snapshot, table, rack) = {
+            let round = self
+                .round
+                .as_ref()
+                .ok_or_else(|| ApiError::conflict("There is no active round."))?;
+            let client = self.client(client_id).ok_or_else(|| {
+                ApiError::not_found("This client is no longer registered for this session.")
+                    .with_code("clientRemoved")
+            })?;
+
+            (
+                round.turn_table_snapshot.clone(),
+                client.turn_rack_snapshot.clone(),
+                round.table.clone(),
+                client.rack.clone(),
+            )
+        };
+
+        let mut tiles_by_id = HashMap::new();
+        for tile in table.iter().flatten().chain(rack.iter()) {
+            tiles_by_id.insert(tile.id().to_owned(), tile.clone());
+        }
+
+        let restored_table = table_snapshot
+            .iter()
+            .map(|set| {
+                set.iter()
+                    .map(|tile_id| {
+                        tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
+                            ApiError::new(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "The turn could not be restored.",
+                            )
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let restored_rack = rack_snapshot
+            .iter()
+            .map(|tile_id| {
+                tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "The turn could not be restored.",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if let Some(round) = self.round.as_mut() {
+            round.table = restored_table;
+        }
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == client_id)
+        {
+            client.rack = restored_rack;
+        }
+
+        Ok(())
+    }
+
+    /// Restore the turn-start state, draw one tile from the pool into the
+    /// player's rack, and pass the turn. Drawing is available even when the
+    /// player did not place a tile or after a failed check.
+    fn draw_tile(&mut self, client_id: Uuid) -> Result<Tile, ApiError> {
+        let (current_player_id, pool_empty) = {
+            let round = self
+                .round
+                .as_ref()
+                .ok_or_else(|| ApiError::conflict("There is no active round."))?;
+            (round.current_player_id, round.pool.is_empty())
+        };
+
+        if current_player_id != client_id {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
+                .with_code("notYourTurn"));
+        }
+        if self.client(client_id).is_none() {
+            return Err(ApiError::not_found(
+                "This client is no longer registered for this session.",
+            )
+            .with_code("clientRemoved"));
+        }
+        if pool_empty {
+            return Err(ApiError::conflict("The tile pool is empty.").with_code("poolEmpty"));
+        }
+
+        self.restore_turn_start(client_id)?;
+
+        let tile = self
+            .round
+            .as_mut()
+            .and_then(|round| round.pool.pop())
+            .ok_or_else(|| ApiError::conflict("The tile pool is empty.").with_code("poolEmpty"))?;
+
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == client_id)
+        {
+            client.rack.push(tile.clone());
+        }
+
+        if self.advance_turn().is_none() {
+            return Err(ApiError::conflict(
+                "The next player could not be determined.",
+            ));
+        }
+
+        Ok(tile)
+    }
+
     /// Validate the table and the player's initial meld. If the check fails,
     /// restore the turn-start table and rack and return the tiles that should be
     /// highlighted. If it succeeds, mark the initial meld as done and pass the
@@ -585,48 +704,7 @@ impl Session {
             let mut seen = HashSet::new();
             invalid_tile_ids.retain(|tile_id| seen.insert(tile_id.clone()));
 
-            let mut tiles_by_id = HashMap::new();
-            for tile in table.iter().flatten().chain(rack.iter()) {
-                tiles_by_id.insert(tile.id().to_owned(), tile.clone());
-            }
-
-            let restored_table = table_snapshot
-                .iter()
-                .map(|set| {
-                    set.iter()
-                        .map(|tile_id| {
-                            tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
-                                ApiError::new(
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    "The turn could not be restored.",
-                                )
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let restored_rack = rack_snapshot
-                .iter()
-                .map(|tile_id| {
-                    tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
-                        ApiError::new(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "The turn could not be restored.",
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-
-            if let Some(round) = self.round.as_mut() {
-                round.table = restored_table;
-            }
-            if let Some(client) = self
-                .clients
-                .iter_mut()
-                .find(|client| client.id == client_id)
-            {
-                client.rack = restored_rack;
-            }
+            self.restore_turn_start(client_id)?;
 
             return Ok(CheckResult {
                 valid: false,
@@ -1084,6 +1162,20 @@ struct CheckTurnResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrawTileRequest {
+    session_id: Uuid,
+    client_id: Uuid,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DrawTileResponse {
+    drawn_tile: Tile,
+    state: ClientStateResponse,
+}
+
+#[derive(Debug, Deserialize)]
 struct AdminLoginRequest {
     password: String,
 }
@@ -1214,6 +1306,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/client/state", get(client_state))
         .route("/api/client/move", post(move_tiles))
         .route("/api/client/check", post(check_turn))
+        .route("/api/client/draw", post(draw_tile))
         .fallback(spa_fallback)
         .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
@@ -1661,6 +1754,25 @@ async fn check_turn(
     }))
 }
 
+async fn draw_tile(
+    State(state): State<AppState>,
+    Json(payload): Json<DrawTileRequest>,
+) -> Result<Json<DrawTileResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    let drawn_tile = session.draw_tile(payload.client_id)?;
+    let state = client_state_response(session, payload.client_id)?;
+
+    Ok(Json(DrawTileResponse { drawn_tile, state }))
+}
+
 async fn register_client(
     State(state): State<AppState>,
     Json(payload): Json<RegisterRequest>,
@@ -2027,6 +2139,19 @@ mod tests {
         assert!(result.valid);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
         assert!(session.client(player_a).unwrap().has_initial_meld);
+    }
+
+    #[test]
+    fn drawing_from_an_empty_pool_does_not_end_the_turn() {
+        let rack_a = vec![number("5r", TileColor::Red, 5)];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), Vec::new());
+        session.round.as_mut().unwrap().pool.clear();
+
+        let error = session.draw_tile(player_a).unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, Some("poolEmpty"));
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+        assert_eq!(session.client(player_a).unwrap().rack.len(), 1);
     }
 
     #[test]

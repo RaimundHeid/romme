@@ -71,10 +71,13 @@ binary.
    30-point initial meld. Invalid turns restore the turn-start table and rack and briefly
    highlight the wrong tiles. A valid turn passes to the next player and starts their
    clock.
-9. Players registering after the deal do not join the current round; they see a waiting
-   screen and will be included in the next round. Before a round starts, registration is
-   capped at four players.
-10. Session data is held only in RAM. Restarting the server clears the session. Starting
+9. The **+** button above the check button restores the turn-start state, draws one random
+   pool tile into the player's rack, and passes the turn. It works without playing a tile
+   and after a failed check. The button is disabled when the pool is empty.
+10. Players registering after the deal do not join the current round; they see a waiting
+    screen and will be included in the next round. Before a round starts, registration is
+    capped at four players.
+11. Session data is held only in RAM. Restarting the server clears the session. Starting
     a new session also deletes the previous session and every registration belonging to
     it, so old QR codes and links stop working.
 
@@ -160,6 +163,7 @@ to an untrusted network.
 | `GET` | `/api/client/state?sessionId=<uuid>&clientId=<uuid>` | Game state for one client: roster, turn clock, pool count, table, and that client's private rack. |
 | `POST` | `/api/client/move` | Replace the table and current player's rack with a new partition of the turn's tiles. |
 | `POST` | `/api/client/check` | Validate the table and initial meld; restore the turn-start state on failure or pass the turn on success. |
+| `POST` | `/api/client/draw` | Restore the turn-start state, draw one pool tile into the current player's rack, and pass the turn. |
 
 `POST /api/register` returns `201 Created` with the stored client's name, UUID, score,
 greeting, and confirmation message. Sessions carry a `createdAt` timestamp. Starting a
@@ -182,8 +186,10 @@ and rack. The server verifies that the request is a partition of the turn's tile
 only tiles from this turn's starting rack are returned to the rack, and that the caller
 is the current player. `POST /api/client/check` validates all sets, including Jokers,
 and the initial 30-point meld. Invalid turns are restored and the response identifies
-the tiles to highlight; valid turns advance to the next player. Empty-rack detection and
-scoring are not yet applied.
+the tiles to highlight; valid turns advance to the next player. `POST /api/client/draw`
+restores the turn-start table and rack, appends one tile from the pool to the current
+player's rack, and advances the turn; an empty pool returns `409` with code
+`poolEmpty`. Empty-rack detection and scoring are not yet applied.
 
 ## Tests
 
@@ -196,7 +202,8 @@ attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
 player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
-meld and Joker validation, turn passing, removal during a round, round cancellation, QR
+meld and Joker validation, turn passing, drawing (including without a move, after a
+failed check, and from an empty pool), removal during a round, round cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout
