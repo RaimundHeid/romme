@@ -76,7 +76,8 @@ from the tile pool.
 The game ends when a player plays all tiles from their rack.
 
 The winner scores the sum of all opponents' tiles left on their racks. Each opponent
-subtracts the value of their own remaining tiles.
+subtracts the value of their own remaining tiles. A numbered tile counts its face value;
+a Joker left on a rack counts as 30 points.
 
 ## Current implementation status
 
@@ -159,8 +160,12 @@ subtracts the value of their own remaining tiles.
   rack are restored to the turn-start state, so drawing also works without placing a
   tile, after a failed check, and after any rearrangements. Drawing is disabled when the
   pool is empty.
-- Deliberately not implemented yet: empty-rack detection and winning, scoring, time
-  limits, and starting subsequent rounds.
+- A valid check by a player whose rack is empty ends the round. Each opponent's rack
+  value is subtracted from that opponent's score; the winner's score is increased by the
+  total of all opponents' racks. Numbered tiles count their face value and a Joker
+  counts 30. The result is shown as a winner overlay with the final scores, and the
+  player cards display the updated scores.
+- Deliberately not implemented yet: time limits and starting subsequent rounds.
 
 ## Client interface — target behaviour
 
@@ -189,6 +194,8 @@ The following describes the finished client interface so later steps stay consis
   fit, and only shrink when the table is too crowded for any arrangement.
 - A table row can be split by inserting a tile in the middle or removing a middle tile,
   provided every resulting set is valid and has at least three tiles.
+- When the round ends, a winner overlay shows the winner, the winner's gain, and every
+  player's final score. Player cards also show the current score.
 
 ## Technical conventions
 

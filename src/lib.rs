@@ -276,6 +276,8 @@ impl Session {
             table: Vec::new(),
             turn_table_snapshot: Vec::new(),
             pool,
+            winner_id: None,
+            winner_gain: 0,
         });
 
         Ok(())
@@ -357,6 +359,16 @@ impl Session {
         table_ids: Vec<Vec<String>>,
         rack_ids: Vec<String>,
     ) -> Result<(), ApiError> {
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some())
+        {
+            return Err(
+                ApiError::conflict("The round is already complete.").with_code("roundFinished")
+            );
+        }
+
         let (table, rack, table_snapshot, rack_snapshot, current_player_id) = {
             let round = self
                 .round
@@ -551,6 +563,16 @@ impl Session {
     /// player's rack, and pass the turn. Drawing is available even when the
     /// player did not place a tile or after a failed check.
     fn draw_tile(&mut self, client_id: Uuid) -> Result<Tile, ApiError> {
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some())
+        {
+            return Err(
+                ApiError::conflict("The round is already complete.").with_code("roundFinished")
+            );
+        }
+
         let (current_player_id, pool_empty) = {
             let round = self
                 .round
@@ -603,6 +625,16 @@ impl Session {
     /// highlighted. If it succeeds, mark the initial meld as done and pass the
     /// turn. Empty-rack detection and scoring are intentionally not handled yet.
     fn check_turn(&mut self, client_id: Uuid) -> Result<CheckResult, ApiError> {
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some())
+        {
+            return Err(
+                ApiError::conflict("The round is already complete.").with_code("roundFinished")
+            );
+        }
+
         let (table, rack, table_snapshot, rack_snapshot, current_player_id, has_initial_meld) = {
             let round = self
                 .round
@@ -726,6 +758,15 @@ impl Session {
             client.has_initial_meld = true;
         }
 
+        if rack.is_empty() {
+            self.finish_round(client_id);
+            return Ok(CheckResult {
+                valid: true,
+                reason: None,
+                invalid_tile_ids: Vec::new(),
+            });
+        }
+
         if self.advance_turn().is_none() {
             return Err(ApiError::conflict(
                 "The next player could not be determined.",
@@ -737,6 +778,32 @@ impl Session {
             reason: None,
             invalid_tile_ids: Vec::new(),
         })
+    }
+
+    /// End the round, award the winner the total of all opponents' racks and
+    /// subtract every opponent's own rack value from their score.
+    fn finish_round(&mut self, winner_id: Uuid) -> i64 {
+        let mut winner_gain = 0i64;
+        for client in &mut self.clients {
+            if client.id == winner_id {
+                continue;
+            }
+            let loss = client.rack.iter().map(tile_score).sum::<i64>();
+            winner_gain += loss;
+            client.score -= loss;
+        }
+        if let Some(winner) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == winner_id)
+        {
+            winner.score += winner_gain;
+        }
+        if let Some(round) = self.round.as_mut() {
+            round.winner_id = Some(winner_id);
+            round.winner_gain = winner_gain;
+        }
+        winner_gain
     }
 
     fn advance_turn(&mut self) -> Option<Uuid> {
@@ -813,6 +880,8 @@ struct Round {
     table: Vec<Vec<Tile>>,
     turn_table_snapshot: Vec<Vec<String>>,
     pool: Vec<Tile>,
+    winner_id: Option<Uuid>,
+    winner_gain: i64,
 }
 
 impl Round {
@@ -831,6 +900,13 @@ impl Round {
             participant_count: self.participants.len(),
             table_tile_count: table_tile_count(&self.table),
             pool_tile_count: self.pool.len(),
+            finished: self.winner_id.is_some(),
+            winner_id: self.winner_id,
+            winner_name: self
+                .winner_id
+                .and_then(|winner_id| session.client(winner_id))
+                .map(|client| client.name.clone()),
+            winner_gain: self.winner_gain,
         }
     }
 }
@@ -929,6 +1005,13 @@ fn partition_table_set(set: &[Tile]) -> Option<Vec<Vec<Tile>>> {
     }
 
     None
+}
+
+fn tile_score(tile: &Tile) -> i64 {
+    match tile {
+        Tile::Number { value, .. } => i64::from(*value),
+        Tile::Joker { .. } => 30,
+    }
 }
 
 fn validate_set(set: &[Tile]) -> Option<u32> {
@@ -1095,6 +1178,10 @@ struct AdminRoundView {
     participant_count: usize,
     table_tile_count: usize,
     pool_tile_count: usize,
+    finished: bool,
+    winner_id: Option<Uuid>,
+    winner_name: Option<String>,
+    winner_gain: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1151,6 +1238,7 @@ struct ScoreboardPlayerView {
     waiting: bool,
     is_self: bool,
     is_current_turn: bool,
+    is_winner: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1164,6 +1252,10 @@ struct ClientRoundView {
     pool_tile_count: usize,
     is_current_player: bool,
     waiting: bool,
+    finished: bool,
+    winner_id: Option<Uuid>,
+    winner_name: Option<String>,
+    winner_gain: i64,
     initial_meld_required: bool,
     retrievable_tile_ids: Vec<String>,
     table: Vec<Vec<Tile>>,
@@ -1686,13 +1778,17 @@ fn client_state_response(
             tile_count: entry.rack.len(),
             waiting: round.is_some_and(|round| !round.participants.contains(&entry.id)),
             is_self: entry.id == client_id,
-            is_current_turn: round.is_some_and(|round| round.current_player_id == entry.id),
+            is_current_turn: round.is_some_and(|round| {
+                round.winner_id.is_none() && round.current_player_id == entry.id
+            }),
+            is_winner: round.is_some_and(|round| round.winner_id == Some(entry.id)),
         })
         .collect::<Vec<_>>();
 
     let round_view = round.map(|round| {
         let waiting = !round.participants.contains(&client_id);
-        let is_current_player = !waiting && round.current_player_id == client_id;
+        let finished = round.winner_id.is_some();
+        let is_current_player = !finished && !waiting && round.current_player_id == client_id;
         let current_player_name = session
             .client(round.current_player_id)
             .map(|player| player.name.clone())
@@ -1718,10 +1814,21 @@ fn client_state_response(
             current_player_id: round.current_player_id,
             current_player_name,
             turn_started_at: system_time_millis(round.turn_started_at),
-            turn_elapsed_seconds: elapsed_seconds(round.turn_started_at),
+            turn_elapsed_seconds: if finished {
+                0
+            } else {
+                elapsed_seconds(round.turn_started_at)
+            },
             pool_tile_count: round.pool.len(),
             is_current_player,
             waiting,
+            finished,
+            winner_id: round.winner_id,
+            winner_name: round
+                .winner_id
+                .and_then(|winner_id| session.client(winner_id))
+                .map(|player| player.name.clone()),
+            winner_gain: round.winner_gain,
             initial_meld_required: is_current_player && !client.has_initial_meld,
             retrievable_tile_ids,
             table: round.table.clone(),
@@ -2040,6 +2147,8 @@ mod tests {
             turn_table_snapshot: table_tile_ids(&table),
             table,
             pool: Vec::new(),
+            winner_id: None,
+            winner_gain: 0,
         });
         (session, player_a, player_b)
     }
@@ -2218,6 +2327,102 @@ mod tests {
         assert!(result.valid);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
         assert!(session.client(player_a).unwrap().has_initial_meld);
+    }
+
+    #[test]
+    fn clearing_the_rack_ends_the_round_and_scores_players() {
+        let table = vec![vec![
+            number("4r", TileColor::Red, 4),
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ]];
+        let rack_b = vec![
+            number("7b", TileColor::Blue, 7),
+            joker("j1"),
+            number("13k", TileColor::Black, 13),
+        ];
+        let (mut session, player_a, player_b) = test_session(Vec::new(), rack_b, table);
+        for client in &mut session.clients {
+            if client.id == player_a {
+                client.has_initial_meld = true;
+                client.score = 10;
+            } else {
+                client.score = 20;
+            }
+        }
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(result.valid);
+
+        let round = session.round.as_ref().unwrap();
+        assert_eq!(round.winner_id, Some(player_a));
+        assert_eq!(round.winner_gain, 50);
+        assert_eq!(round.current_player_id, player_a);
+        assert_eq!(session.client(player_a).unwrap().score, 60);
+        assert_eq!(session.client(player_b).unwrap().score, -30);
+
+        let view = client_state_response(&session, player_a).unwrap();
+        let round_view = view.round.unwrap();
+        assert!(round_view.finished);
+        assert_eq!(round_view.winner_name.as_deref(), Some("Ada"));
+        assert_eq!(round_view.winner_gain, 50);
+        assert!(!round_view.is_current_player);
+        assert!(
+            view.players
+                .iter()
+                .any(|player| { player.is_self && player.is_winner && player.score == 60 })
+        );
+    }
+
+    #[test]
+    fn a_finished_round_rejects_moves_checks_and_draws() {
+        let table = vec![vec![
+            number("4r", TileColor::Red, 4),
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ]];
+        let (mut session, player_a, _) = test_session(Vec::new(), Vec::new(), table);
+        session
+            .clients
+            .iter_mut()
+            .find(|client| client.id == player_a)
+            .unwrap()
+            .has_initial_meld = true;
+        session.check_turn(player_a).unwrap();
+        assert!(session.round.as_ref().unwrap().winner_id.is_some());
+
+        for error in [
+            session.check_turn(player_a).unwrap_err(),
+            session
+                .apply_move(player_a, Vec::new(), Vec::new())
+                .unwrap_err(),
+            session.draw_tile(player_a).unwrap_err(),
+        ] {
+            assert_eq!(error.status, StatusCode::CONFLICT);
+            assert_eq!(error.code, Some("roundFinished"));
+        }
+    }
+
+    #[test]
+    fn an_invalid_table_does_not_end_the_round() {
+        let table = vec![vec![
+            number("4r", TileColor::Red, 4),
+            number("5r", TileColor::Red, 5),
+        ]];
+        let rack_b = vec![number("7b", TileColor::Blue, 7)];
+        let (mut session, player_a, player_b) = test_session(Vec::new(), rack_b, table);
+        session
+            .clients
+            .iter_mut()
+            .find(|client| client.id == player_a)
+            .unwrap()
+            .has_initial_meld = true;
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(!result.valid);
+        assert!(session.round.as_ref().unwrap().winner_id.is_none());
+        assert_eq!(session.client(player_a).unwrap().score, 0);
+        assert_eq!(session.client(player_b).unwrap().score, 0);
     }
 
     #[test]

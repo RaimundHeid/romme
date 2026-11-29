@@ -125,6 +125,7 @@
     arrow: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 10h11M11 6l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     clock: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 6v4.2l2.8 1.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
     unplug: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M12 5v6M20 5v6M8 11h16v3a8 8 0 0 1-16 0v-3ZM16 22v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    trophy: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M10 5h12v6a6 6 0 0 1-12 0V5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M10 8H6v2a5 5 0 0 0 5 5M22 8h4v2a5 5 0 0 1-5 5M16 17v6M11 27h10M13 23h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     player: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><circle cx="16" cy="11" r="5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 27c.8-5.2 4.5-8 10-8s9.2 2.8 10 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     lock: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect x="7" y="14" width="18" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M11 14V10a5 5 0 0 1 10 0v4M16 19v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     trash: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.3 9v4M11.7 9v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -251,6 +252,11 @@
 
   function formatTime(date) {
     return date.toLocaleTimeString(localeCode(), { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function formatScore(score) {
+    const value = Number(score) || 0;
+    return value > 0 ? `+${value}` : String(value);
   }
 
   function formatDuration(totalSeconds) {
@@ -1052,6 +1058,18 @@
       if (round) {
         refs.roundPanel.classList.add("is-active");
         refs.startRoundButton.hidden = true;
+        if (round.finished) {
+          refs.roundKicker.textContent = t("admin.roundFinishedKicker");
+          refs.roundTitle.textContent = t("admin.roundWinnerTitle", {
+            name: round.winnerName ?? round.currentPlayerName,
+          });
+          refs.roundDetail.textContent = t("admin.roundWinnerDetail", {
+            gain: round.winnerGain,
+            table: round.tableTileCount,
+            pool: round.poolTileCount,
+          });
+          return;
+        }
         refs.roundKicker.textContent = t("admin.roundNumber", { number: round.number });
         refs.roundTitle.textContent = t("admin.turnOf", {
           name: round.currentPlayerName,
@@ -2091,6 +2109,7 @@
               <p class="game-overlay-kicker" id="game-overlay-kicker"></p>
               <h2 id="game-overlay-title"></h2>
               <p class="game-overlay-copy" id="game-overlay-copy"></p>
+              <div class="game-final-scores" id="game-final-scores" hidden></div>
             </div>
           </div>
         </main>
@@ -2180,6 +2199,7 @@
       overlayKicker: document.getElementById("game-overlay-kicker"),
       overlayTitle: document.getElementById("game-overlay-title"),
       overlayCopy: document.getElementById("game-overlay-copy"),
+      overlayScores: document.getElementById("game-final-scores"),
     };
 
     let disposed = false;
@@ -2229,18 +2249,44 @@
       }
     };
 
-    function showGameOverlay({ kicker, title, copy, icon, loading = false }) {
+    function showGameOverlay({
+      kicker,
+      title,
+      copy,
+      icon,
+      loading = false,
+      scores = null,
+    }) {
       refs.overlay.hidden = false;
       refs.overlay.classList.toggle("is-loading", loading);
       refs.overlayIcon.innerHTML = icon || "";
       refs.overlayKicker.textContent = kicker;
       refs.overlayTitle.textContent = title;
       refs.overlayCopy.textContent = copy;
+      refs.overlayScores.replaceChildren();
+      refs.overlayScores.hidden = !scores?.length;
+      if (scores?.length) {
+        refs.overlayScores.append(
+          ...scores.map((entry) => {
+            const row = document.createElement("div");
+            row.className = "game-final-score";
+            if (entry.isWinner) row.classList.add("is-winner");
+            const name = document.createElement("span");
+            name.textContent = entry.name;
+            const value = document.createElement("strong");
+            value.textContent = formatScore(entry.score);
+            row.append(name, value);
+            return row;
+          }),
+        );
+      }
     }
 
     function hideGameOverlay() {
       refs.overlay.hidden = true;
       refs.overlay.classList.remove("is-loading");
+      refs.overlayScores.replaceChildren();
+      refs.overlayScores.hidden = true;
     }
 
     function updateClockText() {
@@ -2330,8 +2376,25 @@
         hand.append(handIcon, handCount);
         namePill.appendChild(hand);
 
-        card.append(avatarWrap, namePill);
+        const score = document.createElement("span");
+        score.className = "player-score";
+        score.textContent = formatScore(player.score);
+        score.setAttribute(
+          "aria-label",
+          t("game.playerScoreAria", {
+            name: player.name,
+            score: player.score,
+          }),
+        );
+        card.append(avatarWrap, namePill, score);
 
+        if (player.isWinner) {
+          card.classList.add("is-winner");
+          const winnerBadge = document.createElement("span");
+          winnerBadge.className = "player-winner-badge";
+          winnerBadge.textContent = t("game.winnerBadge");
+          card.appendChild(winnerBadge);
+        }
         if (player.isSelf) {
           const badge = document.createElement("span");
           badge.className = "player-self-badge";
@@ -2597,7 +2660,12 @@
 
       const round = data?.round;
       const hasRack = Boolean(round) && !round.waiting;
-      const canSort = hasRack && !isSaving && !isChecking && !isDragging;
+      const canSort =
+        hasRack &&
+        !round.finished &&
+        !isSaving &&
+        !isChecking &&
+        !isDragging;
       refs.sortRuns.disabled = !canSort || rack.length === 0;
       refs.sortGroups.disabled = !canSort || rack.length === 0;
     }
@@ -3097,12 +3165,21 @@
           applyState(result.state);
           isChecking = false;
           render();
-          showToast(
-            t("game.turnPassed", {
-              name: result.state.round?.currentPlayerName ?? "",
-            }),
-            "success",
-          );
+          if (result.state.round?.finished) {
+            showToast(
+              t("game.roundWinnerToast", {
+                name: result.state.round.winnerName ?? "",
+              }),
+              "success",
+            );
+          } else {
+            showToast(
+              t("game.turnPassed", {
+                name: result.state.round?.currentPlayerName ?? "",
+              }),
+              "success",
+            );
+          }
           return;
         }
 
@@ -3207,6 +3284,25 @@
           title: t("game.waitingHostTitle"),
           copy: t("game.waitingHostCopy"),
           icon: ICONS.clock,
+        });
+        return;
+      }
+
+      if (round.finished) {
+        showGameOverlay({
+          kicker: t("game.roundCompleteKicker"),
+          title: t("game.roundWinnerTitle", {
+            name: round.winnerName ?? round.currentPlayerName,
+          }),
+          copy: t("game.roundWinnerCopy", {
+            gain: round.winnerGain,
+          }),
+          icon: ICONS.trophy,
+          scores: (data.players ?? []).map((player) => ({
+            name: player.name,
+            score: player.score,
+            isWinner: player.isWinner,
+          })),
         });
         return;
       }

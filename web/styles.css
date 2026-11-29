@@ -3959,11 +3959,42 @@ a {
   height: 100%;
 }
 
+.player-score {
+  align-self: flex-start;
+  padding: 2px 7px;
+  border: 1px solid rgba(246, 207, 116, 0.28);
+  border-radius: 999px;
+  background: rgba(246, 207, 116, 0.09);
+  color: #f6cf74;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+  line-height: 1.35;
+}
+
+.player-card.is-winner .game-avatar {
+  border-color: #f6cf74;
+  box-shadow:
+    0 0 0 4px rgba(246, 207, 116, 0.18),
+    0 0 22px rgba(246, 207, 116, 0.3),
+    inset 0 0 0 4px rgba(3, 20, 41, 0.16),
+    0 8px 20px rgba(0, 0, 0, 0.3);
+}
+
 .player-self-badge {
   color: #f6cf74;
   font-size: 8px;
   font-weight: 750;
   letter-spacing: 0.1em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+.player-winner-badge {
+  color: #f6cf74;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
   line-height: 1.3;
   text-transform: uppercase;
 }
@@ -4519,6 +4550,46 @@ a {
   color: rgba(255, 255, 255, 0.68);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.game-final-scores {
+  display: grid;
+  gap: 5px;
+  margin-top: 16px;
+}
+
+.game-final-scores[hidden] {
+  display: none;
+}
+
+.game-final-score {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 12px;
+  text-align: left;
+}
+
+.game-final-score strong {
+  color: rgba(255, 255, 255, 0.86);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.game-final-score.is-winner {
+  border-color: rgba(246, 207, 116, 0.26);
+  background: rgba(246, 207, 116, 0.1);
+  color: #ffffff;
+}
+
+.game-final-score.is-winner strong {
+  color: #f6cf74;
 }
 
 .game-spinner {

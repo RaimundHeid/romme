@@ -2,8 +2,8 @@
 
 Romme is a live, in-memory server for playing Rummikub-style rounds with a room full of
 players. The host console, player registration, round start, the game screen, tile
-moving, meld validation, and turn passing are implemented. Empty-rack detection and
-scoring come in later steps.
+moving, meld validation, turn passing, drawing, and round-end scoring are implemented.
+Starting subsequent rounds comes later.
 
 The host opens `/admin`, starts a session, and shares a QR code. Players scan it, enter
 their name, and appear on the host's roster. Once two to four players are registered,
@@ -82,10 +82,14 @@ binary.
 9. The **+** button above the check button restores the turn-start state, draws one random
    pool tile into the player's rack, and passes the turn. It works without playing a tile
    and after a failed check. The button is disabled when the pool is empty.
-10. Players registering after the deal do not join the current round; they see a waiting
+10. When a valid check leaves a player with no tiles, the round ends. Every opponent's
+    rack value is subtracted from that opponent's score, and the winner receives the sum
+    of all opponents' racks. A Joker left on a rack counts 30 points. The winner overlay
+    and player cards show the final scores.
+11. Players registering after the deal do not join the current round; they see a waiting
     screen and will be included in the next round. Before a round starts, registration is
     capped at four players.
-11. Session data is held only in RAM. Restarting the server clears the session. Starting
+12. Session data is held only in RAM. Restarting the server clears the session. Starting
     a new session also deletes the previous session and every registration belonging to
     it, so old QR codes and links stop working.
 
@@ -198,7 +202,9 @@ and the initial 30-point meld. Invalid turns are restored and the response ident
 the tiles to highlight; valid turns advance to the next player. `POST /api/client/draw`
 restores the turn-start table and rack, appends one tile from the pool to the current
 player's rack, and advances the turn; an empty pool returns `409` with code
-`poolEmpty`. Empty-rack detection and scoring are not yet applied.
+`poolEmpty`. A valid check by a player with an empty rack ends the round and applies
+scoring: each opponent loses the value of their remaining rack, and the winner gains the
+sum of all opponents' racks. A Joker left on a rack counts 30 points.
 
 ## Tests
 
@@ -213,8 +219,8 @@ the 14-tile deal and unique tile distribution, private rack visibility, random s
 player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
 meld and Joker validation (including 12-13-Joker runs and mixed colours), automatic
 splitting of runs at valid boundaries, turn passing, drawing (including without a move,
-after a failed check, and from an empty pool), removal during a round, round
-cancellation, QR
+after a failed check, and from an empty pool), round-end scoring including Joker values,
+removal during a round, round cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout
