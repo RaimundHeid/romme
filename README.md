@@ -1,8 +1,9 @@
 # Romme
 
 Romme is a live, in-memory server for playing Rummikub-style rounds with a room full of
-players. The host console, player registration, round start, and the game screen are
-implemented. Tile moving, meld validation, and turn completion come in later steps.
+players. The host console, player registration, round start, the game screen, tile
+moving, meld validation, and turn passing are implemented. Empty-rack detection and
+scoring come in later steps.
 
 The host opens `/admin`, starts a session, and shares a QR code. Players scan it, enter
 their name, and appear on the host's roster. Once two to four players are registered,
@@ -56,20 +57,26 @@ binary.
 5. Once two to four players are registered, the host presses **Start round**. The server
    shuffles the complete 106-tile set (104 numbered tiles and 2 Jokers), deals 14 tiles
    to each player, and keeps the rest in the pool. The first player is chosen at random;
-   later players follow in registration order once turn ending is implemented.
+   later players follow in registration order.
 6. Each player moves to `/client/game`, where all players appear on the left with the
    client's own player at the bottom. The current turn is marked by a clock counting
    seconds upward in the centre of that player's avatar; there is no time limit. The
    player's 14 tiles sit in the wooden rack at the bottom. **789** sorts runs by colour
    and **777** sorts groups by number; the chosen order is remembered locally.
-7. The green check button appears when it is that player's turn. It is a placeholder in
-   this step: tile moving, turn completion, and rules validation are added later.
-8. Players registering after the deal do not join the current round; they see a waiting
+7. Players drag single tiles between their rack and the table. Tiles snap into
+   horizontal sets when dropped beside another table tile; empty table space starts a
+   new set. Sets are re-packed into lines and only shrink when they cannot fit at rack
+   size. The table is not re-arranged during a drag.
+8. The green check button validates every table set (groups, runs, Jokers) and the
+   30-point initial meld. Invalid turns restore the turn-start table and rack and briefly
+   highlight the wrong tiles. A valid turn passes to the next player and starts their
+   clock.
+9. Players registering after the deal do not join the current round; they see a waiting
    screen and will be included in the next round. Before a round starts, registration is
    capped at four players.
-9. Session data is held only in RAM. Restarting the server clears the session. Starting
-   a new session also deletes the previous session and every registration belonging to
-   it, so old QR codes and links stop working.
+10. Session data is held only in RAM. Restarting the server clears the session. Starting
+    a new session also deletes the previous session and every registration belonging to
+    it, so old QR codes and links stop working.
 
 ## Local multi-player testing
 
@@ -151,6 +158,8 @@ to an untrusted network.
 | `GET` | `/api/register/session/<uuid>` | Validate that a registration session is still active. Pass `?clientId=<uuid>` to also verify that the device is still registered. |
 | `POST` | `/api/register` | Register a client with `{ "sessionId", "clientId", "name" }`. |
 | `GET` | `/api/client/state?sessionId=<uuid>&clientId=<uuid>` | Game state for one client: roster, turn clock, pool count, table, and that client's private rack. |
+| `POST` | `/api/client/move` | Replace the table and current player's rack with a new partition of the turn's tiles. |
+| `POST` | `/api/client/check` | Validate the table and initial meld; restore the turn-start state on failure or pass the turn on success. |
 
 `POST /api/register` returns `201 Created` with the stored client's name, UUID, score,
 greeting, and confirmation message. Sessions carry a `createdAt` timestamp. Starting a
@@ -163,10 +172,18 @@ registration returns `409` with code `sessionFull`; after the deal, additional p
 may register and wait.
 
 `GET /api/client/state` is the game view for one device. It returns every player's name,
-score, and tile count, but only the requesting client's own rack. The round carries the
-current player, the turn start time and elapsed seconds, the pool size, and the table.
-`POST /api/admin/session/round` requires two to four players and deals 14 unique tiles
-to each from a freshly shuffled 106-tile set.
+score, tile count, and whether they are waiting, but only the requesting client's own
+rack. The round carries the current player, the turn start time and elapsed seconds,
+the pool size, the table sets, the tiles that can be taken back this turn, and whether
+the first 30-point meld is still required.
+
+`POST /api/client/move` accepts the full desired table (as an array of tile-ID arrays)
+and rack. The server verifies that the request is a partition of the turn's tiles, that
+only tiles from this turn's starting rack are returned to the rack, and that the caller
+is the current player. `POST /api/client/check` validates all sets, including Jokers,
+and the initial 30-point meld. Invalid turns are restored and the response identifies
+the tiles to highlight; valid turns advance to the next player. Empty-rack detection and
+scoring are not yet applied.
 
 ## Tests
 
@@ -178,7 +195,8 @@ The integration tests exercise administrator authentication (including cookie
 attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
-player, late joiners, turn data, removal during a round, round cancellation, QR
+player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
+meld and Joker validation, turn passing, removal during a round, round cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout

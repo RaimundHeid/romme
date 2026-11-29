@@ -162,6 +162,40 @@ fn tile_ids(rack: &Value) -> Vec<String> {
         .collect()
 }
 
+async fn move_tiles(
+    app: &Router,
+    session_id: &str,
+    client_id: Uuid,
+    table: Value,
+    rack: Value,
+) -> (StatusCode, Value) {
+    request_json(
+        app,
+        Method::POST,
+        "/api/client/move",
+        Some(json!({
+            "sessionId": session_id,
+            "clientId": client_id,
+            "table": table,
+            "rack": rack,
+        })),
+    )
+    .await
+}
+
+async fn check_turn(app: &Router, session_id: &str, client_id: Uuid) -> (StatusCode, Value) {
+    request_json(
+        app,
+        Method::POST,
+        "/api/client/check",
+        Some(json!({
+            "sessionId": session_id,
+            "clientId": client_id,
+        })),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn starts_without_an_active_session() {
     let app = test_app();
@@ -813,6 +847,7 @@ async fn late_registrants_wait_for_the_next_round() {
         .find(|entry| entry["name"] == "Linus")
         .unwrap();
     assert_eq!(linus_view["tileCount"], 0);
+    assert_eq!(linus_view["waiting"], true);
     assert_eq!(linus_view["isCurrentTurn"], false);
 
     // Both original participants keep their hands.
@@ -820,6 +855,11 @@ async fn late_registrants_wait_for_the_next_round() {
         let (status, state) = client_state(&app, &session_id, player).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
+        for entry in state["players"].as_array().unwrap() {
+            if entry["waiting"] == false {
+                assert_eq!(entry["tileCount"], 14);
+            }
+        }
     }
 }
 
@@ -965,4 +1005,285 @@ async fn removing_the_current_player_hands_the_turn_to_another_player() {
         assert_eq!(state["round"]["currentPlayerId"], new_current);
         assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
     }
+}
+
+#[tokio::test]
+async fn current_player_can_move_a_tile_to_the_table_and_back() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let current = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() == current_id)
+        .unwrap();
+
+    let (status, state) = client_state(&app, &session_id, current).await;
+    assert_eq!(status, StatusCode::OK);
+    let rack = state["round"]["rack"].as_array().unwrap();
+    let first_tile = rack[0]["id"].as_str().unwrap().to_owned();
+    let remaining = rack[1..]
+        .iter()
+        .map(|tile| tile["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    let (status, moved) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([[first_tile.clone()]]),
+        json!(remaining),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(moved["round"]["table"].as_array().unwrap().len(), 1);
+    assert_eq!(moved["round"]["table"][0][0]["id"], first_tile);
+    assert_eq!(moved["round"]["rack"].as_array().unwrap().len(), 13);
+    assert_eq!(moved["round"]["retrievableTileIds"], json!([first_tile]));
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"]["tableTileCount"], 1);
+    assert_eq!(admin["session"]["clients"][0]["waiting"], false);
+
+    let other = players.iter().find(|player| **player != current).unwrap();
+    let (status, other_state) = client_state(&app, &session_id, *other).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other_state["round"]["table"][0][0]["id"], first_tile);
+
+    // The player can take the same tile back into their rack.
+    let (status, restored) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([]),
+        json!(
+            moved["round"]["rack"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tile| tile["id"].as_str().unwrap())
+                .chain(std::iter::once(first_tile.as_str()))
+                .collect::<Vec<_>>()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(restored["round"]["table"], json!([]));
+    assert_eq!(restored["round"]["rack"].as_array().unwrap().len(), 14);
+}
+
+#[tokio::test]
+async fn only_the_current_player_may_move_tiles() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let other = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() != current_id)
+        .unwrap();
+
+    let (_status, state) = client_state(&app, &session_id, other).await;
+    let rack = state["round"]["rack"].as_array().unwrap();
+    let first_tile = rack[0]["id"].as_str().unwrap().to_owned();
+    let remaining = rack[1..]
+        .iter()
+        .map(|tile| tile["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+
+    let (status, json) = move_tiles(
+        &app,
+        &session_id,
+        other,
+        json!([[first_tile]]),
+        json!(remaining),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["code"], "notYourTurn");
+}
+
+#[tokio::test]
+async fn moves_must_partition_the_tiles_of_the_turn() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let current = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() == current_id)
+        .unwrap();
+
+    let (_, state) = client_state(&app, &session_id, current).await;
+    let rack = state["round"]["rack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| tile["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+
+    let (status, json) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([[rack[0].clone()]]),
+        json!(rack),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "invalidMove");
+
+    let missing = &rack[..rack.len() - 1];
+    let (status, json) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([[rack[0].clone()]]),
+        json!(missing),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "invalidMove");
+
+    let (status, json) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([["unknown-tile"]]),
+        json!(rack[1..]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "invalidMove");
+
+    let (status, json) = move_tiles(&app, &session_id, current, json!([[]]), json!(rack)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["code"], "invalidMove");
+}
+
+#[tokio::test]
+async fn failed_check_restores_the_turn_start_state_and_returns_wrong_tiles() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let current = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() == current_id)
+        .unwrap();
+
+    let (_, state) = client_state(&app, &session_id, current).await;
+    let rack = state["round"]["rack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| tile["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let tile = rack[0].clone();
+
+    let (status, moved) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([[tile.clone()]]),
+        json!(rack[1..]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, checked) = check_turn(&app, &session_id, current).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked["valid"], false);
+    assert_eq!(checked["reason"], "invalidTable");
+    assert!(
+        checked["invalidTileIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == &json!(tile))
+    );
+    assert_eq!(checked["state"]["round"]["table"], json!([]));
+    assert_eq!(
+        checked["state"]["round"]["rack"].as_array().unwrap().len(),
+        14
+    );
+    assert_eq!(checked["state"]["round"]["currentPlayerId"], current_id);
+    assert_eq!(checked["state"]["round"]["isCurrentPlayer"], true);
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"]["tableTileCount"], 0);
+    assert_eq!(moved["round"]["rack"].as_array().unwrap().len(), 13);
+}
+
+#[tokio::test]
+async fn check_without_an_initial_meld_is_rejected() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let current = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() == current_id)
+        .unwrap();
+
+    let (status, checked) = check_turn(&app, &session_id, current).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked["valid"], false);
+    assert_eq!(checked["reason"], "initialMeld");
+    assert_eq!(
+        checked["state"]["round"]["rack"].as_array().unwrap().len(),
+        14
+    );
+}
+
+#[tokio::test]
+async fn only_the_current_player_may_check_the_turn() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let other = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() != current_id)
+        .unwrap();
+
+    let (status, json) = check_turn(&app, &session_id, other).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["code"], "notYourTurn");
 }

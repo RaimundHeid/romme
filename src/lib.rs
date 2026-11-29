@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -241,6 +241,8 @@ impl Session {
 
         for client in &mut self.clients {
             client.rack = deck.by_ref().take(14).collect();
+            client.has_initial_meld = false;
+            client.turn_rack_snapshot.clear();
         }
         let pool = deck.collect::<Vec<_>>();
 
@@ -253,6 +255,18 @@ impl Session {
             .collect::<Vec<_>>();
         let random = Uuid::new_v4().as_u128();
         let first_player = participants[(random % participants.len() as u128) as usize];
+        let first_rack_snapshot = self
+            .client(first_player)
+            .map(|client| rack_tile_ids(&client.rack))
+            .unwrap_or_default();
+
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == first_player)
+        {
+            client.turn_rack_snapshot = first_rack_snapshot;
+        }
 
         self.round = Some(Round {
             number: 1,
@@ -260,6 +274,7 @@ impl Session {
             current_player_id: first_player,
             turn_started_at: SystemTime::now(),
             table: Vec::new(),
+            turn_table_snapshot: Vec::new(),
             pool,
         });
 
@@ -303,14 +318,378 @@ impl Session {
             self.round = None;
             for client in &mut self.clients {
                 client.rack.clear();
+                client.turn_rack_snapshot.clear();
             }
-        } else if let (Some(round), Some(next_player)) = (self.round.as_mut(), next_current_player)
-        {
-            round.current_player_id = next_player;
-            round.turn_started_at = SystemTime::now();
+        } else if let Some(next_player) = next_current_player {
+            let rack_snapshot = self
+                .client(next_player)
+                .map(|client| rack_tile_ids(&client.rack))
+                .unwrap_or_default();
+            let table_snapshot = self
+                .round
+                .as_ref()
+                .map(|round| table_tile_ids(&round.table))
+                .unwrap_or_default();
+
+            if let Some(round) = self.round.as_mut() {
+                round.current_player_id = next_player;
+                round.turn_started_at = SystemTime::now();
+                round.turn_table_snapshot = table_snapshot;
+            }
+            if let Some(client) = self
+                .clients
+                .iter_mut()
+                .find(|client| client.id == next_player)
+            {
+                client.turn_rack_snapshot = rack_snapshot;
+            }
         }
 
         round_canceled
+    }
+
+    /// Replace the table and the current player's rack with a new partition of
+    /// the turn's tiles. Only the current player may move tiles, and only tiles
+    /// the player had on their rack at the start of the turn may go back there.
+    fn apply_move(
+        &mut self,
+        client_id: Uuid,
+        table_ids: Vec<Vec<String>>,
+        rack_ids: Vec<String>,
+    ) -> Result<(), ApiError> {
+        let (table, rack, table_snapshot, rack_snapshot, current_player_id) = {
+            let round = self
+                .round
+                .as_ref()
+                .ok_or_else(|| ApiError::conflict("There is no active round."))?;
+            let client = self.client(client_id).ok_or_else(|| {
+                ApiError::not_found("This client is no longer registered for this session.")
+                    .with_code("clientRemoved")
+            })?;
+
+            (
+                round.table.clone(),
+                client.rack.clone(),
+                round.turn_table_snapshot.clone(),
+                client.turn_rack_snapshot.clone(),
+                round.current_player_id,
+            )
+        };
+
+        if current_player_id != client_id {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
+                .with_code("notYourTurn"));
+        }
+
+        if table_ids.iter().any(|set| set.is_empty()) {
+            return Err(
+                ApiError::bad_request("A table set cannot be empty.").with_code("invalidMove")
+            );
+        }
+
+        let rack_snapshot_set = rack_snapshot.iter().cloned().collect::<HashSet<_>>();
+        let allowed_ids = table_snapshot
+            .iter()
+            .flatten()
+            .cloned()
+            .chain(rack_snapshot.iter().cloned())
+            .collect::<HashSet<_>>();
+
+        let mut requested_ids = HashSet::new();
+        for tile_id in table_ids.iter().flatten().chain(rack_ids.iter()) {
+            if !requested_ids.insert(tile_id.clone()) {
+                return Err(
+                    ApiError::bad_request("A tile can only appear once.").with_code("invalidMove")
+                );
+            }
+            if !allowed_ids.contains(tile_id) {
+                return Err(ApiError::bad_request("That tile is not part of this turn.")
+                    .with_code("invalidMove"));
+            }
+        }
+
+        if requested_ids.len() != allowed_ids.len() {
+            return Err(ApiError::bad_request(
+                "Every tile from this turn must stay on the table or in your rack.",
+            )
+            .with_code("invalidMove"));
+        }
+
+        if rack_ids
+            .iter()
+            .any(|tile_id| !rack_snapshot_set.contains(tile_id))
+        {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "You can only take back tiles that were on your rack at the start of this turn.",
+            )
+            .with_code("notRetrievable"));
+        }
+
+        let mut tiles_by_id = HashMap::new();
+        for tile in table.iter().flatten().chain(rack.iter()) {
+            tiles_by_id.insert(tile.id().to_owned(), tile.clone());
+        }
+        if tiles_by_id.len() != allowed_ids.len() {
+            return Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The turn state is inconsistent.",
+            ));
+        }
+
+        let new_table = table_ids
+            .iter()
+            .map(|set| {
+                set.iter()
+                    .map(|tile_id| {
+                        tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
+                            ApiError::new(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "The turn state is inconsistent.",
+                            )
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let new_rack = rack_ids
+            .iter()
+            .map(|tile_id| {
+                tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "The turn state is inconsistent.",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if let Some(round) = self.round.as_mut() {
+            round.table = new_table;
+        }
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == client_id)
+        {
+            client.rack = new_rack;
+        }
+
+        Ok(())
+    }
+
+    /// Validate the table and the player's initial meld. If the check fails,
+    /// restore the turn-start table and rack and return the tiles that should be
+    /// highlighted. If it succeeds, mark the initial meld as done and pass the
+    /// turn. Empty-rack detection and scoring are intentionally not handled yet.
+    fn check_turn(&mut self, client_id: Uuid) -> Result<CheckResult, ApiError> {
+        let (table, rack, table_snapshot, rack_snapshot, current_player_id, has_initial_meld) = {
+            let round = self
+                .round
+                .as_ref()
+                .ok_or_else(|| ApiError::conflict("There is no active round."))?;
+            let client = self.client(client_id).ok_or_else(|| {
+                ApiError::not_found("This client is no longer registered for this session.")
+                    .with_code("clientRemoved")
+            })?;
+
+            (
+                round.table.clone(),
+                client.rack.clone(),
+                round.turn_table_snapshot.clone(),
+                client.turn_rack_snapshot.clone(),
+                round.current_player_id,
+                client.has_initial_meld,
+            )
+        };
+
+        if current_player_id != client_id {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
+                .with_code("notYourTurn"));
+        }
+
+        let mut table_valid = true;
+        let mut set_values = Vec::with_capacity(table.len());
+        let mut invalid_tile_ids = Vec::new();
+
+        for set in &table {
+            let value = validate_set(set);
+            if value.is_none() {
+                table_valid = false;
+                invalid_tile_ids.extend(set.iter().map(|tile| tile.id().to_owned()));
+            }
+            set_values.push(value);
+        }
+
+        let rack_ids = rack
+            .iter()
+            .map(|tile| tile.id().to_owned())
+            .collect::<HashSet<_>>();
+        let new_tile_ids = rack_snapshot
+            .iter()
+            .filter(|tile_id| !rack_ids.contains(*tile_id))
+            .cloned()
+            .collect::<HashSet<_>>();
+        let table_snapshot_ids = table_snapshot
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<HashSet<_>>();
+
+        let mut initial_meld_valid = has_initial_meld;
+        let mut initial_meld_reason = None;
+
+        if !has_initial_meld {
+            let mut meld_value = 0u32;
+            let mut new_tile_on_table = false;
+            let mut mixed_with_table = false;
+
+            for (index, set) in table.iter().enumerate() {
+                let set_has_new_tile = set.iter().any(|tile| new_tile_ids.contains(tile.id()));
+                if !set_has_new_tile {
+                    continue;
+                }
+
+                new_tile_on_table = true;
+                let set_has_table_tile = set
+                    .iter()
+                    .any(|tile| table_snapshot_ids.contains(tile.id()));
+
+                if set_has_table_tile {
+                    mixed_with_table = true;
+                    invalid_tile_ids.extend(set.iter().map(|tile| tile.id().to_owned()));
+                } else if let Some(value) = set_values.get(index).and_then(|value| *value) {
+                    meld_value = meld_value.saturating_add(value);
+                }
+            }
+
+            if mixed_with_table {
+                initial_meld_valid = false;
+                initial_meld_reason = Some(CheckReason::InitialMeldMixed);
+            } else if !new_tile_on_table || meld_value < 30 {
+                initial_meld_valid = false;
+                initial_meld_reason = Some(CheckReason::InitialMeld);
+                for set in &table {
+                    for tile in set {
+                        if new_tile_ids.contains(tile.id()) {
+                            invalid_tile_ids.push(tile.id().to_owned());
+                        }
+                    }
+                }
+            } else {
+                initial_meld_valid = true;
+            }
+        }
+
+        if !table_valid || !initial_meld_valid {
+            let mut seen = HashSet::new();
+            invalid_tile_ids.retain(|tile_id| seen.insert(tile_id.clone()));
+
+            let mut tiles_by_id = HashMap::new();
+            for tile in table.iter().flatten().chain(rack.iter()) {
+                tiles_by_id.insert(tile.id().to_owned(), tile.clone());
+            }
+
+            let restored_table = table_snapshot
+                .iter()
+                .map(|set| {
+                    set.iter()
+                        .map(|tile_id| {
+                            tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
+                                ApiError::new(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "The turn could not be restored.",
+                                )
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let restored_rack = rack_snapshot
+                .iter()
+                .map(|tile_id| {
+                    tiles_by_id.get(tile_id).cloned().ok_or_else(|| {
+                        ApiError::new(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "The turn could not be restored.",
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+
+            if let Some(round) = self.round.as_mut() {
+                round.table = restored_table;
+            }
+            if let Some(client) = self
+                .clients
+                .iter_mut()
+                .find(|client| client.id == client_id)
+            {
+                client.rack = restored_rack;
+            }
+
+            return Ok(CheckResult {
+                valid: false,
+                reason: Some(if table_valid {
+                    initial_meld_reason.unwrap_or(CheckReason::InitialMeld)
+                } else {
+                    CheckReason::InvalidTable
+                }),
+                invalid_tile_ids,
+            });
+        }
+
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == client_id)
+        {
+            client.has_initial_meld = true;
+        }
+
+        if self.advance_turn().is_none() {
+            return Err(ApiError::conflict(
+                "The next player could not be determined.",
+            ));
+        }
+
+        Ok(CheckResult {
+            valid: true,
+            reason: None,
+            invalid_tile_ids: Vec::new(),
+        })
+    }
+
+    fn advance_turn(&mut self) -> Option<Uuid> {
+        let (next_player, table_snapshot) = {
+            let round = self.round.as_ref()?;
+            let position = round
+                .participants
+                .iter()
+                .position(|player_id| *player_id == round.current_player_id)?;
+            let next_player = round.participants[(position + 1) % round.participants.len()];
+            (next_player, table_tile_ids(&round.table))
+        };
+
+        let rack_snapshot = self
+            .client(next_player)
+            .map(|client| rack_tile_ids(&client.rack))
+            .unwrap_or_default();
+
+        if let Some(round) = self.round.as_mut() {
+            round.current_player_id = next_player;
+            round.turn_started_at = SystemTime::now();
+            round.turn_table_snapshot = table_snapshot;
+        }
+        if let Some(client) = self
+            .clients
+            .iter_mut()
+            .find(|client| client.id == next_player)
+        {
+            client.turn_rack_snapshot = rack_snapshot;
+        }
+
+        Some(next_player)
     }
 
     fn view(&self, base_url: &str) -> SessionView {
@@ -327,6 +706,10 @@ impl Session {
                     uuid: client.id,
                     score: client.score,
                     tile_count: client.rack.len(),
+                    waiting: self
+                        .round
+                        .as_ref()
+                        .is_some_and(|round| !round.participants.contains(&client.id)),
                 })
                 .collect(),
             round: self.round.as_ref().map(|round| round.admin_view(self)),
@@ -339,6 +722,8 @@ struct ClientRecord {
     name: String,
     score: i64,
     rack: Vec<Tile>,
+    turn_rack_snapshot: Vec<String>,
+    has_initial_meld: bool,
 }
 
 struct Round {
@@ -346,7 +731,8 @@ struct Round {
     participants: Vec<Uuid>,
     current_player_id: Uuid,
     turn_started_at: SystemTime,
-    table: Vec<Tile>,
+    table: Vec<Vec<Tile>>,
+    turn_table_snapshot: Vec<Vec<String>>,
     pool: Vec<Tile>,
 }
 
@@ -364,13 +750,13 @@ impl Round {
             turn_started_at: system_time_millis(self.turn_started_at),
             turn_elapsed_seconds: elapsed_seconds(self.turn_started_at),
             participant_count: self.participants.len(),
-            table_tile_count: self.table.len(),
+            table_tile_count: table_tile_count(&self.table),
             pool_tile_count: self.pool.len(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum TileColor {
     Red,
@@ -408,6 +794,117 @@ enum Tile {
     Joker {
         id: String,
     },
+}
+
+impl Tile {
+    fn id(&self) -> &str {
+        match self {
+            Tile::Number { id, .. } | Tile::Joker { id } => id,
+        }
+    }
+}
+
+fn rack_tile_ids(rack: &[Tile]) -> Vec<String> {
+    rack.iter().map(|tile| tile.id().to_owned()).collect()
+}
+
+fn table_tile_ids(table: &[Vec<Tile>]) -> Vec<Vec<String>> {
+    table
+        .iter()
+        .map(|set| set.iter().map(|tile| tile.id().to_owned()).collect())
+        .collect()
+}
+
+fn table_tile_count(table: &[Vec<Tile>]) -> usize {
+    table.iter().map(Vec::len).sum()
+}
+
+fn validate_set(set: &[Tile]) -> Option<u32> {
+    if !(3..=13).contains(&set.len()) {
+        return None;
+    }
+
+    let naturals = set
+        .iter()
+        .filter_map(|tile| match tile {
+            Tile::Number { color, value, .. } => Some((*color, *value)),
+            Tile::Joker { .. } => None,
+        })
+        .collect::<Vec<_>>();
+
+    if naturals.is_empty() {
+        return None;
+    }
+
+    let joker_count = set.len() - naturals.len();
+    let group = validate_group(&naturals, joker_count, set.len());
+    let run = validate_run(&naturals, joker_count, set.len());
+
+    match (group, run) {
+        (Some(group), Some(run)) => Some(group.max(run)),
+        (Some(group), None) => Some(group),
+        (None, Some(run)) => Some(run),
+        (None, None) => None,
+    }
+}
+
+fn validate_group(naturals: &[(TileColor, u8)], joker_count: usize, length: usize) -> Option<u32> {
+    if !(3..=4).contains(&length) {
+        return None;
+    }
+
+    let value = naturals.first()?.1;
+    if naturals.iter().any(|(_, tile_value)| *tile_value != value) {
+        return None;
+    }
+
+    let colors = naturals
+        .iter()
+        .map(|(color, _)| *color)
+        .collect::<HashSet<_>>();
+    if colors.len() != naturals.len() {
+        return None;
+    }
+
+    if colors.len() + joker_count != length {
+        return None;
+    }
+
+    Some(length as u32 * u32::from(value))
+}
+
+fn validate_run(naturals: &[(TileColor, u8)], joker_count: usize, length: usize) -> Option<u32> {
+    if !(3..=13).contains(&length) {
+        return None;
+    }
+
+    let color = naturals.first()?.0;
+    if naturals.iter().any(|(tile_color, _)| *tile_color != color) {
+        return None;
+    }
+
+    let mut values = naturals.iter().map(|(_, value)| *value).collect::<Vec<_>>();
+    values.sort_unstable();
+    values.dedup();
+    if values.len() != naturals.len() {
+        return None;
+    }
+
+    let min = *values.first()?;
+    let max = *values.last()?;
+    let span = usize::from(max - min + 1);
+    if span > length {
+        return None;
+    }
+
+    let gaps = span - values.len();
+    if gaps > joker_count {
+        return None;
+    }
+
+    let start = usize::from(min).min(13 - length + 1);
+    let total = (start..start + length).sum::<usize>() as u32;
+    Some(total)
 }
 
 fn full_tile_set() -> Vec<Tile> {
@@ -472,6 +969,7 @@ struct ClientView {
     uuid: Uuid,
     score: i64,
     tile_count: usize,
+    waiting: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -538,6 +1036,7 @@ struct ScoreboardPlayerView {
     name: String,
     score: i64,
     tile_count: usize,
+    waiting: bool,
     is_self: bool,
     is_current_turn: bool,
 }
@@ -553,8 +1052,35 @@ struct ClientRoundView {
     pool_tile_count: usize,
     is_current_player: bool,
     waiting: bool,
-    table: Vec<Tile>,
+    initial_meld_required: bool,
+    retrievable_tile_ids: Vec<String>,
+    table: Vec<Vec<Tile>>,
     rack: Vec<Tile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveTilesRequest {
+    session_id: Uuid,
+    client_id: Uuid,
+    table: Vec<Vec<String>>,
+    rack: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckTurnRequest {
+    session_id: Uuid,
+    client_id: Uuid,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckTurnResponse {
+    valid: bool,
+    reason: Option<CheckReason>,
+    invalid_tile_ids: Vec<String>,
+    state: ClientStateResponse,
 }
 
 #[derive(Debug, Deserialize)]
@@ -584,6 +1110,21 @@ struct RegistrationResponse {
     score: i64,
     greeting: String,
     message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum CheckReason {
+    InvalidTable,
+    InitialMeld,
+    InitialMeldMixed,
+}
+
+#[derive(Debug)]
+struct CheckResult {
+    valid: bool,
+    reason: Option<CheckReason>,
+    invalid_tile_ids: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -671,6 +1212,8 @@ pub fn app(state: AppState) -> Router {
             get(validate_registration_session),
         )
         .route("/api/client/state", get(client_state))
+        .route("/api/client/move", post(move_tiles))
+        .route("/api/client/check", post(check_turn))
         .fallback(spa_fallback)
         .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
@@ -1014,6 +1557,7 @@ fn client_state_response(
             name: entry.name.clone(),
             score: entry.score,
             tile_count: entry.rack.len(),
+            waiting: round.is_some_and(|round| !round.participants.contains(&entry.id)),
             is_self: entry.id == client_id,
             is_current_turn: round.is_some_and(|round| round.current_player_id == entry.id),
         })
@@ -1021,10 +1565,26 @@ fn client_state_response(
 
     let round_view = round.map(|round| {
         let waiting = !round.participants.contains(&client_id);
+        let is_current_player = !waiting && round.current_player_id == client_id;
         let current_player_name = session
             .client(round.current_player_id)
             .map(|player| player.name.clone())
             .unwrap_or_else(|| "Unknown player".to_owned());
+        let rack_ids = client
+            .rack
+            .iter()
+            .map(|tile| tile.id())
+            .collect::<std::collections::HashSet<_>>();
+        let retrievable_tile_ids = if is_current_player {
+            client
+                .turn_rack_snapshot
+                .iter()
+                .filter(|tile_id| !rack_ids.contains(tile_id.as_str()))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         ClientRoundView {
             number: round.number,
@@ -1033,8 +1593,10 @@ fn client_state_response(
             turn_started_at: system_time_millis(round.turn_started_at),
             turn_elapsed_seconds: elapsed_seconds(round.turn_started_at),
             pool_tile_count: round.pool.len(),
-            is_current_player: round.current_player_id == client_id,
+            is_current_player,
             waiting,
+            initial_meld_required: is_current_player && !client.has_initial_meld,
+            retrievable_tile_ids,
             table: round.table.clone(),
             // Never expose another player's rack.
             rack: if waiting {
@@ -1055,6 +1617,48 @@ fn client_state_response(
         players,
         round: round_view,
     })
+}
+
+async fn move_tiles(
+    State(state): State<AppState>,
+    Json(payload): Json<MoveTilesRequest>,
+) -> Result<Json<ClientStateResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    session.apply_move(payload.client_id, payload.table, payload.rack)?;
+
+    Ok(Json(client_state_response(session, payload.client_id)?))
+}
+
+async fn check_turn(
+    State(state): State<AppState>,
+    Json(payload): Json<CheckTurnRequest>,
+) -> Result<Json<CheckTurnResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    let result = session.check_turn(payload.client_id)?;
+    let state = client_state_response(session, payload.client_id)?;
+
+    Ok(Json(CheckTurnResponse {
+        valid: result.valid,
+        reason: result.reason,
+        invalid_tile_ids: result.invalid_tile_ids,
+        state,
+    }))
 }
 
 async fn register_client(
@@ -1093,6 +1697,8 @@ async fn register_client(
         name: name.clone(),
         score: 0,
         rack: Vec::new(),
+        turn_rack_snapshot: Vec::new(),
+        has_initial_meld: false,
     });
 
     Ok((
@@ -1240,6 +1846,290 @@ mod tests {
                 assert_eq!(copies, 2, "{color:?} {value} should appear twice");
             }
         }
+    }
+
+    fn number(id: &str, color: TileColor, value: u8) -> Tile {
+        Tile::Number {
+            id: id.to_owned(),
+            color,
+            value,
+        }
+    }
+
+    fn joker(id: &str) -> Tile {
+        Tile::Joker { id: id.to_owned() }
+    }
+
+    fn test_session(
+        rack_a: Vec<Tile>,
+        rack_b: Vec<Tile>,
+        table: Vec<Vec<Tile>>,
+    ) -> (Session, Uuid, Uuid) {
+        let player_a = Uuid::new_v4();
+        let player_b = Uuid::new_v4();
+        let mut session = Session::new();
+        session.clients = vec![
+            ClientRecord {
+                id: player_a,
+                name: "Ada".to_owned(),
+                score: 0,
+                turn_rack_snapshot: rack_tile_ids(&rack_a),
+                has_initial_meld: false,
+                rack: rack_a,
+            },
+            ClientRecord {
+                id: player_b,
+                name: "Grace".to_owned(),
+                score: 0,
+                turn_rack_snapshot: rack_tile_ids(&rack_b),
+                has_initial_meld: false,
+                rack: rack_b,
+            },
+        ];
+        session.round = Some(Round {
+            number: 1,
+            participants: vec![player_a, player_b],
+            current_player_id: player_a,
+            turn_started_at: SystemTime::now(),
+            turn_table_snapshot: table_tile_ids(&table),
+            table,
+            pool: Vec::new(),
+        });
+        (session, player_a, player_b)
+    }
+
+    #[test]
+    fn validates_groups_runs_and_jokers() {
+        let group = [
+            number("10r", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+            number("10k", TileColor::Black, 10),
+        ];
+        assert_eq!(validate_set(&group), Some(30));
+
+        let group_with_joker = [
+            number("10r", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+            joker("j1"),
+        ];
+        assert_eq!(validate_set(&group_with_joker), Some(30));
+
+        let four_group_with_two_jokers = [
+            number("10r", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+            joker("j1"),
+            joker("j2"),
+        ];
+        assert_eq!(validate_set(&four_group_with_two_jokers), Some(40));
+
+        let run = [
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+            number("7r", TileColor::Red, 7),
+        ];
+        assert_eq!(validate_set(&run), Some(18));
+
+        let run_with_gap = [
+            number("5r", TileColor::Red, 5),
+            number("7r", TileColor::Red, 7),
+            joker("j1"),
+        ];
+        assert_eq!(validate_set(&run_with_gap), Some(18));
+
+        let high_run = [
+            number("12r", TileColor::Red, 12),
+            number("13r", TileColor::Red, 13),
+            joker("j1"),
+        ];
+        assert_eq!(validate_set(&high_run), Some(36));
+
+        let duplicate_group = [
+            number("10r", TileColor::Red, 10),
+            number("10r2", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+        ];
+        assert_eq!(validate_set(&duplicate_group), None);
+
+        let mixed_colors = [
+            number("5r", TileColor::Red, 5),
+            number("7b", TileColor::Blue, 7),
+            joker("j1"),
+        ];
+        assert_eq!(validate_set(&mixed_colors), None);
+
+        let duplicate_run_values = [
+            number("5r", TileColor::Red, 5),
+            number("5r2", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ];
+        assert_eq!(validate_set(&duplicate_run_values), None);
+
+        let too_short = [
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ];
+        assert_eq!(validate_set(&too_short), None);
+    }
+
+    #[test]
+    fn valid_initial_meld_passes_the_turn() {
+        let rack_a = vec![
+            number("10r", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+            number("10k", TileColor::Black, 10),
+            number("5r", TileColor::Red, 5),
+        ];
+        let rack_b = vec![number("9b", TileColor::Blue, 9)];
+        let (mut session, player_a, player_b) = test_session(rack_a, rack_b, Vec::new());
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["10r".to_owned(), "10b".to_owned(), "10k".to_owned()]],
+                vec!["5r".to_owned()],
+            )
+            .unwrap();
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(result.valid);
+        assert_eq!(result.reason, None);
+        assert!(result.invalid_tile_ids.is_empty());
+        assert!(session.client(player_a).unwrap().has_initial_meld);
+        let round = session.round.as_ref().unwrap();
+        assert_eq!(round.current_player_id, player_b);
+        assert_eq!(table_tile_count(&round.table), 3);
+        assert_eq!(
+            session.client(player_b).unwrap().turn_rack_snapshot,
+            vec!["9b".to_owned()]
+        );
+    }
+
+    #[test]
+    fn initial_meld_with_a_joker_uses_the_represented_value() {
+        let rack_a = vec![
+            number("10r", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+            joker("j1"),
+            number("5r", TileColor::Red, 5),
+        ];
+        let (mut session, player_a, player_b) =
+            test_session(rack_a, vec![number("9b", TileColor::Blue, 9)], Vec::new());
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["10r".to_owned(), "10b".to_owned(), "j1".to_owned()]],
+                vec!["5r".to_owned()],
+            )
+            .unwrap();
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(result.valid);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        assert!(session.client(player_a).unwrap().has_initial_meld);
+    }
+
+    #[test]
+    fn invalid_table_is_restored_and_reported() {
+        let rack_a = vec![
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), Vec::new());
+
+        session
+            .apply_move(player_a, vec![vec!["5r".to_owned()]], vec!["6r".to_owned()])
+            .unwrap();
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(!result.valid);
+        assert_eq!(result.reason, Some(CheckReason::InvalidTable));
+        assert_eq!(result.invalid_tile_ids, vec!["5r".to_owned()]);
+        assert!(session.round.as_ref().unwrap().table.is_empty());
+        assert_eq!(
+            session
+                .client(player_a)
+                .unwrap()
+                .rack
+                .iter()
+                .map(Tile::id)
+                .collect::<Vec<_>>(),
+            vec!["5r", "6r"]
+        );
+        assert!(!session.client(player_a).unwrap().has_initial_meld);
+    }
+
+    #[test]
+    fn initial_meld_below_thirty_is_rejected_and_restored() {
+        let rack_a = vec![
+            number("2r", TileColor::Red, 2),
+            number("3r", TileColor::Red, 3),
+            number("4r", TileColor::Red, 4),
+        ];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), Vec::new());
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["2r".to_owned(), "3r".to_owned(), "4r".to_owned()]],
+                Vec::new(),
+            )
+            .unwrap();
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(!result.valid);
+        assert_eq!(result.reason, Some(CheckReason::InitialMeld));
+        assert!(result.invalid_tile_ids.contains(&"2r".to_owned()));
+        assert!(session.round.as_ref().unwrap().table.is_empty());
+        assert_eq!(session.client(player_a).unwrap().rack.len(), 3);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+    }
+
+    #[test]
+    fn initial_meld_cannot_mix_with_existing_table_tiles() {
+        let table = vec![vec![
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+            number("7r", TileColor::Red, 7),
+        ]];
+        let rack_a = vec![number("8r", TileColor::Red, 8)];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), table);
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec![
+                    "5r".to_owned(),
+                    "6r".to_owned(),
+                    "7r".to_owned(),
+                    "8r".to_owned(),
+                ]],
+                Vec::new(),
+            )
+            .unwrap();
+
+        let result = session.check_turn(player_a).unwrap();
+        assert!(!result.valid);
+        assert_eq!(result.reason, Some(CheckReason::InitialMeldMixed));
+        assert_eq!(session.round.as_ref().unwrap().table[0].len(), 3);
+        assert_eq!(session.client(player_a).unwrap().rack.len(), 1);
+    }
+
+    #[test]
+    fn table_tiles_cannot_be_taken_into_the_rack() {
+        let table = vec![vec![number("5r", TileColor::Red, 5)]];
+        let rack_a = vec![number("10r", TileColor::Red, 10)];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), table);
+
+        let error = session
+            .apply_move(
+                player_a,
+                vec![vec!["10r".to_owned()]],
+                vec!["5r".to_owned()],
+            )
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::FORBIDDEN);
+        assert_eq!(error.code, Some("notRetrievable"));
     }
 
     #[test]

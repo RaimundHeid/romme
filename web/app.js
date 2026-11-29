@@ -947,6 +947,7 @@
           name: client.name,
           score: client.score,
           tileCount: client.tileCount,
+          waiting: client.waiting,
         })),
         hasRound: Boolean(round),
         removing: state.removing,
@@ -984,10 +985,9 @@
         if (round) {
           const tiles = document.createElement("span");
           tiles.className = "player-tile-count";
-          tiles.textContent =
-            client.tileCount > 0
-              ? t("admin.tilesCount", { count: client.tileCount })
-              : t("admin.tilesWaiting");
+          tiles.textContent = client.waiting
+            ? t("admin.tilesWaiting")
+            : t("admin.tilesCount", { count: client.tileCount });
           identity.appendChild(tiles);
         }
 
@@ -2054,9 +2054,10 @@
         <main class="game-layout" id="main">
           <aside class="player-rail" id="player-rail" aria-label="${t("game.playersAria")}"></aside>
 
-          <section class="table-area" aria-label="${t("game.tableAria")}">
+          <section class="table-area" id="table-area" aria-label="${t("game.tableAria")}">
             <div class="table-watermark" aria-hidden="true">Romme</div>
-            <div class="table-tiles" id="table-tiles" role="list"></div>
+            <div class="table-hint" id="table-hint" hidden></div>
+            <div class="table-sets" id="table-sets"></div>
           </section>
 
           <aside class="action-rail" aria-label="${t("game.actionsAria")}">
@@ -2081,9 +2082,11 @@
           </aside>
 
           <section class="rack-area" id="rack-area">
-            <div class="rack-scroll">
+            <button class="rack-scroll-button rack-scroll-button--left" id="rack-scroll-left" type="button" aria-label="${t("game.scrollRackLeft")}">‹</button>
+            <div class="rack-scroll" id="rack-scroll">
               <div class="rack" id="rack" role="list" aria-label="${t("game.rackAria")}"></div>
             </div>
+            <button class="rack-scroll-button rack-scroll-button--right" id="rack-scroll-right" type="button" aria-label="${t("game.scrollRackRight")}">›</button>
           </section>
 
           <div class="game-overlay" id="game-overlay" hidden>
@@ -2164,9 +2167,14 @@
 
     const refs = {
       playerRail: document.getElementById("player-rail"),
-      tableTiles: document.getElementById("table-tiles"),
+      tableArea: document.getElementById("table-area"),
+      tableSets: document.getElementById("table-sets"),
+      tableHint: document.getElementById("table-hint"),
       rack: document.getElementById("rack"),
+      rackScroll: document.getElementById("rack-scroll"),
       rackArea: document.getElementById("rack-area"),
+      rackScrollLeft: document.getElementById("rack-scroll-left"),
+      rackScrollRight: document.getElementById("rack-scroll-right"),
       gameRoundChip: document.getElementById("game-round-chip"),
       gameSessionChip: document.getElementById("game-session-chip"),
       poolCount: document.getElementById("pool-count"),
@@ -2190,6 +2198,12 @@
     let turnBase = 0;
     let turnSyncedAt = performance.now();
     let currentTurnPlayerName = "";
+    let dragCandidate = null;
+    let activeDropTarget = null;
+    let isDragging = false;
+    let isSaving = false;
+    let isChecking = false;
+    let lastTableLayoutSignature = null;
 
     function stopPolling() {
       if (pollTimer !== null) {
@@ -2209,7 +2223,18 @@
       disposed = true;
       stopPolling();
       stopClock();
+      cleanupDrag();
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("resize", onResize);
+      if (refs.rackScroll) {
+        refs.rackScroll.removeEventListener("scroll", updateRackScrollControls);
+      }
+      if (refs.rack) {
+        refs.rack.removeEventListener("pointerdown", onTilePointerDown);
+      }
+      if (refs.tableSets) {
+        refs.tableSets.removeEventListener("pointerdown", onTilePointerDown);
+      }
     };
 
     function showGameOverlay({ kicker, title, copy, icon, loading = false }) {
@@ -2254,6 +2279,15 @@
       updateClockText();
     }
 
+    function applyState(next) {
+      data = next;
+      if (data?.round && !data.round.waiting) {
+        rack = applyRackOrder(data.round.rack ?? [], rackOrder);
+      } else {
+        rack = [];
+      }
+    }
+
     function renderPlayerRail() {
       const players = Array.isArray(data?.players) ? data.players : [];
       const self = players.find((player) => player.isSelf);
@@ -2261,14 +2295,13 @@
         ...players.filter((player) => !player.isSelf),
         ...(self ? [self] : []),
       ];
-      const round = data?.round;
 
       const cards = ordered.map((player, index) => {
         const card = document.createElement("div");
         card.className = "player-card";
         if (player.isSelf) card.classList.add("is-self");
         if (player.isCurrentTurn) card.classList.add("is-current");
-        if (round && player.tileCount === 0) card.classList.add("is-waiting");
+        if (player.waiting) card.classList.add("is-waiting");
 
         const avatarWrap = document.createElement("div");
         avatarWrap.className = "player-avatar-wrap";
@@ -2313,7 +2346,7 @@
           badge.textContent = t("game.you");
           card.appendChild(badge);
         }
-        if (round && player.tileCount === 0) {
+        if (player.waiting) {
           const badge = document.createElement("span");
           badge.className = "player-waiting-badge";
           badge.textContent = t("game.waiting");
@@ -2327,37 +2360,708 @@
       updateClockText();
     }
 
-    function renderTable() {
-      const table = data?.round?.table ?? [];
-      refs.tableTiles.replaceChildren(
-        ...table.map((tile) => createTileElement(tile, "game-tile--table")),
+    function tableLocation(table, tileId) {
+      for (let setIndex = 0; setIndex < table.length; setIndex += 1) {
+        const tileIndex = table[setIndex].findIndex((tile) => tile.id === tileId);
+        if (tileIndex !== -1) {
+          return { setIndex, tileIndex };
+        }
+      }
+      return null;
+    }
+
+    function baseTableTileWidth() {
+      const rackTile = refs.rack.querySelector(".game-tile");
+      if (rackTile) {
+        return rackTile.getBoundingClientRect().width;
+      }
+
+      const width = window.innerWidth;
+      if (width <= 720) {
+        return Math.min(44, Math.max(34, width * 0.105));
+      }
+      return Math.min(58, Math.max(38, width * 0.0425));
+    }
+
+    function computeTableLayout(sets, baseWidth) {
+      const style = getComputedStyle(refs.tableArea);
+      const availableWidth = Math.max(
+        80,
+        refs.tableArea.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight),
       );
+      const availableHeight = Math.max(
+        80,
+        refs.tableArea.clientHeight -
+          parseFloat(style.paddingTop) -
+          parseFloat(style.paddingBottom),
+      );
+      const tileAspect = 1 / 0.71;
+      const gapProfiles = [
+        { inner: 0.06, set: 0.6, row: 0.4 },
+        { inner: 0.045, set: 0.45, row: 0.32 },
+        { inner: 0.03, set: 0.32, row: 0.26 },
+      ];
+
+      function attempt(scale, gaps) {
+        const tileWidth = baseWidth * scale;
+        const tileHeight = tileWidth * tileAspect;
+        const innerGap = Math.max(1, tileWidth * gaps.inner);
+        const setGap = Math.max(7, tileWidth * gaps.set);
+        const rowGap = Math.max(6, tileWidth * gaps.row);
+        const widths = sets.map(
+          (set) =>
+            set.length * tileWidth + Math.max(0, set.length - 1) * innerGap,
+        );
+
+        if (widths.some((width) => width > availableWidth + 0.5)) {
+          return null;
+        }
+
+        const lines = [];
+        let currentLine = [];
+        let currentWidth = 0;
+
+        for (let index = 0; index < widths.length; index += 1) {
+          const width = widths[index];
+          const extra = currentLine.length > 0 ? setGap : 0;
+          if (
+            currentLine.length > 0 &&
+            currentWidth + extra + width > availableWidth + 0.5
+          ) {
+            lines.push(currentLine);
+            currentLine = [index];
+            currentWidth = width;
+          } else {
+            currentLine.push(index);
+            currentWidth += extra + width;
+          }
+        }
+        if (currentLine.length > 0) {
+          lines.push(currentLine);
+        }
+
+        const height =
+          lines.length * tileHeight + Math.max(0, lines.length - 1) * rowGap;
+        if (height > availableHeight + 0.5) {
+          return null;
+        }
+
+        return {
+          tileWidth,
+          innerGap,
+          setGap,
+          rowGap,
+          lines,
+        };
+      }
+
+      // Try full size with progressively tighter arrangements first. Only
+      // shrink the tiles when no arrangement fits at their natural size.
+      for (const gaps of gapProfiles) {
+        const layout = attempt(1, gaps);
+        if (layout) {
+          return layout;
+        }
+      }
+
+      const compactGaps = gapProfiles[gapProfiles.length - 1];
+      let best = null;
+      let low = 0.12;
+      let high = 1;
+
+      for (let step = 0; step < 26; step += 1) {
+        const middle = (low + high) / 2;
+        const layout = attempt(middle, compactGaps);
+        if (layout) {
+          best = layout;
+          low = middle;
+        } else {
+          high = middle;
+        }
+      }
+
+      if (best) {
+        return best;
+      }
+
+      const smallest = baseWidth * 0.12;
+      return {
+        tileWidth: smallest,
+        innerGap: 1,
+        setGap: 7,
+        rowGap: 6,
+        lines: sets.map((_, index) => [index]),
+      };
+    }
+
+    function renderTable() {
+      const sets = data?.round?.table ?? [];
+      const baseWidth = baseTableTileWidth();
+      const layoutSignature = JSON.stringify({
+        sets: sets.map((set) => set.map((tile) => tile.id)),
+        width: refs.tableArea.clientWidth,
+        height: refs.tableArea.clientHeight,
+        baseWidth,
+        scrollable: refs.rackArea.classList.contains("is-scrollable"),
+      });
+
+      if (layoutSignature === lastTableLayoutSignature) {
+        return;
+      }
+      lastTableLayoutSignature = layoutSignature;
+
+      refs.tableSets.replaceChildren();
+
+      if (sets.length === 0) {
+        refs.tableSets.style.removeProperty("--table-tile-w");
+        refs.tableSets.style.removeProperty("--table-inner-gap");
+        refs.tableSets.style.removeProperty("--table-set-gap");
+        refs.tableSets.style.removeProperty("--table-row-gap");
+        return;
+      }
+
+      const layout = computeTableLayout(sets, baseWidth);
+      refs.tableSets.style.setProperty("--table-tile-w", `${layout.tileWidth}px`);
+      refs.tableSets.style.setProperty("--table-inner-gap", `${layout.innerGap}px`);
+      refs.tableSets.style.setProperty("--table-set-gap", `${layout.setGap}px`);
+      refs.tableSets.style.setProperty("--table-row-gap", `${layout.rowGap}px`);
+
+      const lineElements = layout.lines.map((setIndexes) => {
+        const line = document.createElement("div");
+        line.className = "table-line";
+
+        for (const setIndex of setIndexes) {
+          const setElement = document.createElement("div");
+          setElement.className = "table-set";
+          setElement.dataset.setIndex = String(setIndex);
+          setElement.setAttribute("role", "list");
+          setElement.append(
+            ...sets[setIndex].map((tile) => createTileElement(tile)),
+          );
+          line.appendChild(setElement);
+        }
+
+        return line;
+      });
+
+      refs.tableSets.replaceChildren(...lineElements);
     }
 
     function renderRack() {
       refs.rack.replaceChildren(
         ...rack.map((tile) => createTileElement(tile)),
       );
-      const hasRack = Boolean(data?.round) && !data.round.waiting;
-      refs.sortRuns.disabled = !hasRack || rack.length === 0;
-      refs.sortGroups.disabled = !hasRack || rack.length === 0;
+      const round = data?.round;
+      const hasRack = Boolean(round) && !round.waiting;
+      const canSort = hasRack && !isSaving && !isChecking && !isDragging;
+      refs.sortRuns.disabled = !canSort || rack.length === 0;
+      refs.sortGroups.disabled = !canSort || rack.length === 0;
 
-      window.requestAnimationFrame(() => {
-        const scroll = refs.rack.parentElement;
-        refs.rackArea.classList.toggle(
-          "is-scrollable",
-          Boolean(scroll && refs.rack.scrollWidth > scroll.clientWidth),
-        );
+      window.requestAnimationFrame(updateRackScrollControls);
+    }
+
+    function updateRackScrollControls() {
+      if (isDragging) return;
+
+      const scroll = refs.rackScroll;
+      const maxScroll = scroll.scrollWidth - scroll.clientWidth;
+      const scrollable = maxScroll > 2;
+      refs.rackArea.classList.toggle("is-scrollable", scrollable);
+      refs.rackScrollLeft.disabled = !scrollable || scroll.scrollLeft <= 1;
+      refs.rackScrollRight.disabled =
+        !scrollable || scroll.scrollLeft >= maxScroll - 1;
+    }
+
+    function scrollRack(direction) {
+      refs.rackScroll.scrollBy({
+        left: direction * Math.max(120, refs.rackScroll.clientWidth * 0.7),
+        behavior: "smooth",
       });
+    }
+
+    function renderTableHint() {
+      const round = data?.round;
+      const show =
+        Boolean(round) &&
+        !round.waiting &&
+        round.isCurrentPlayer &&
+        round.initialMeldRequired;
+      refs.tableHint.hidden = !show;
+      refs.tableHint.textContent = show ? t("game.initialMeldHint") : "";
     }
 
     function updateCheckButton() {
       const round = data?.round;
-      refs.turnCheck.hidden = !(
-        round &&
-        !round.waiting &&
-        round.isCurrentPlayer
+      const show = Boolean(
+        round && !round.waiting && round.isCurrentPlayer,
       );
+      refs.turnCheck.hidden = !show;
+      refs.turnCheck.disabled = isChecking || isSaving || isDragging;
+      refs.turnCheck.classList.toggle("is-busy", isChecking);
+      refs.turnCheck.setAttribute("aria-busy", isChecking ? "true" : "false");
+    }
+
+    function canMoveTiles() {
+      return Boolean(
+        data?.round &&
+          !data.round.waiting &&
+          data.round.isCurrentPlayer &&
+          !isSaving &&
+          !isChecking &&
+          !isDragging,
+      );
+    }
+
+    function findTileById(tileId) {
+      const rackTile = rack.find((tile) => tile.id === tileId);
+      if (rackTile) {
+        return { kind: "rack", tile: rackTile };
+      }
+
+      const table = data?.round?.table ?? [];
+      const location = tableLocation(table, tileId);
+      if (location) {
+        return {
+          kind: "table",
+          tile: table[location.setIndex][location.tileIndex],
+        };
+      }
+
+      return null;
+    }
+
+    function clearDropPreview() {
+      refs.tableSets
+        .querySelectorAll(".is-drop-before, .is-drop-after, .is-drop-zone")
+        .forEach((element) => {
+          element.classList.remove(
+            "is-drop-before",
+            "is-drop-after",
+            "is-drop-zone",
+          );
+        });
+      refs.rack
+        .querySelectorAll(".is-drop-before, .is-drop-after")
+        .forEach((element) => {
+          element.classList.remove("is-drop-before", "is-drop-after");
+        });
+      refs.tableArea.classList.remove("is-drop-zone");
+      refs.rackArea.classList.remove("is-drop-zone");
+      activeDropTarget = null;
+    }
+
+    function findDropTarget(x, y) {
+      const elements = document.elementsFromPoint(x, y);
+
+      const tableTile = elements.find(
+        (element) =>
+          element.classList?.contains("game-tile") &&
+          element.closest(".table-set"),
+      );
+      if (tableTile) {
+        const setElement = tableTile.closest(".table-set");
+        const rect = tableTile.getBoundingClientRect();
+        return {
+          kind: "table-tile",
+          setId: Number(setElement.dataset.setIndex),
+          tileId: tableTile.dataset.tileId,
+          side: x < rect.left + rect.width / 2 ? "before" : "after",
+          element: tableTile,
+        };
+      }
+
+      const tableSet = elements.find((element) =>
+        element.classList?.contains("table-set"),
+      );
+      if (tableSet) {
+        return {
+          kind: "table-set",
+          setId: Number(tableSet.dataset.setIndex),
+          anchorTileId: tableSet.querySelector(".game-tile")?.dataset.tileId,
+          side: "after",
+          element: tableSet,
+        };
+      }
+
+      const rackTile = elements.find(
+        (element) =>
+          element.classList?.contains("game-tile") &&
+          element.closest("#rack"),
+      );
+      if (rackTile) {
+        const rect = rackTile.getBoundingClientRect();
+        return {
+          kind: "rack-tile",
+          tileId: rackTile.dataset.tileId,
+          side: x < rect.left + rect.width / 2 ? "before" : "after",
+          element: rackTile,
+        };
+      }
+
+      if (elements.some((element) => element.closest?.("#rack-area"))) {
+        return { kind: "rack" };
+      }
+
+      if (elements.some((element) => element.closest?.(".table-area"))) {
+        return { kind: "table-empty" };
+      }
+
+      return null;
+    }
+
+    function updateDropPreview(x, y) {
+      clearDropPreview();
+      const target = findDropTarget(x, y);
+      activeDropTarget = target;
+
+      if (!target) {
+        return null;
+      }
+
+      if (target.kind === "table-tile") {
+        target.element.classList.add(
+          target.side === "before" ? "is-drop-before" : "is-drop-after",
+        );
+      } else if (target.kind === "table-set") {
+        target.element.classList.add("is-drop-zone");
+      } else if (target.kind === "table-empty") {
+        refs.tableArea.classList.add("is-drop-zone");
+      } else if (target.kind === "rack-tile") {
+        target.element.classList.add(
+          target.side === "before" ? "is-drop-before" : "is-drop-after",
+        );
+        refs.rackArea.classList.add("is-drop-zone");
+      } else if (target.kind === "rack") {
+        refs.rackArea.classList.add("is-drop-zone");
+      }
+
+      return target;
+    }
+
+    function updateDragGhost(clientX, clientY) {
+      if (!dragCandidate?.ghost) return;
+      dragCandidate.ghost.style.transform = `translate(${
+        clientX - dragCandidate.offsetX
+      }px, ${clientY - dragCandidate.offsetY}px)`;
+    }
+
+    function activateDrag() {
+      if (!dragCandidate || isDragging) return;
+
+      isDragging = true;
+      refs.sortRuns.disabled = true;
+      refs.sortGroups.disabled = true;
+      document.querySelector(".game-page")?.classList.add("is-dragging");
+      dragCandidate.sourceEl.classList.add("is-drag-source");
+      dragCandidate.sourceEl.setAttribute("aria-grabbed", "true");
+
+      const rect = dragCandidate.sourceEl.getBoundingClientRect();
+      const ghost = dragCandidate.sourceEl.cloneNode(true);
+      ghost.classList.add("drag-ghost");
+      ghost.classList.remove(
+        "is-drag-source",
+        "is-drop-before",
+        "is-drop-after",
+        "is-invalid",
+      );
+      ghost.removeAttribute("aria-grabbed");
+      ghost.style.width = `${rect.width}px`;
+      ghost.style.height = `${rect.height}px`;
+      ghost.style.setProperty("--tile-w", `${rect.width}px`);
+      document.body.appendChild(ghost);
+      dragCandidate.ghost = ghost;
+
+      updateCheckButton();
+      updateDragGhost(dragCandidate.startX, dragCandidate.startY);
+    }
+
+    function cleanupDrag() {
+      document.removeEventListener("pointermove", onTilePointerMove);
+      document.removeEventListener("pointerup", onTilePointerUp);
+      document.removeEventListener("pointercancel", onTilePointerCancel);
+
+      if (dragCandidate?.ghost) {
+        dragCandidate.ghost.remove();
+      }
+      if (dragCandidate?.sourceEl) {
+        dragCandidate.sourceEl.classList.remove("is-drag-source");
+        dragCandidate.sourceEl.removeAttribute("aria-grabbed");
+      }
+
+      document.querySelector(".game-page")?.classList.remove("is-dragging");
+      clearDropPreview();
+      isDragging = false;
+      dragCandidate = null;
+      const canSort = rack.length > 0 && !isSaving && !isChecking;
+      refs.sortRuns.disabled = !canSort;
+      refs.sortGroups.disabled = !canSort;
+      updateCheckButton();
+    }
+
+    function onTilePointerDown(event) {
+      if (!canMoveTiles() || dragCandidate) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const tileElement = target.closest(".game-tile");
+      if (
+        !tileElement ||
+        !(
+          refs.rack.contains(tileElement) ||
+          refs.tableSets.contains(tileElement)
+        )
+      ) {
+        return;
+      }
+
+      const found = findTileById(tileElement.dataset.tileId);
+      if (!found) return;
+
+      const rect = tileElement.getBoundingClientRect();
+      dragCandidate = {
+        tile: found.tile,
+        kind: found.kind,
+        sourceEl: tileElement,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        offsetX: event.clientX - rect.left,
+        offsetY: event.clientY - rect.top,
+        ghost: null,
+      };
+
+      document.addEventListener("pointermove", onTilePointerMove, {
+        passive: false,
+      });
+      document.addEventListener("pointerup", onTilePointerUp);
+      document.addEventListener("pointercancel", onTilePointerCancel);
+    }
+
+    function onTilePointerMove(event) {
+      if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
+
+      const distance = Math.hypot(
+        event.clientX - dragCandidate.startX,
+        event.clientY - dragCandidate.startY,
+      );
+
+      if (!isDragging) {
+        if (distance < 6) return;
+        activateDrag();
+      }
+
+      event.preventDefault();
+      updateDragGhost(event.clientX, event.clientY);
+      updateDropPreview(event.clientX, event.clientY);
+    }
+
+    function onTilePointerUp(event) {
+      if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
+
+      const source = dragCandidate;
+      const wasDragging = isDragging;
+      let target = null;
+
+      if (wasDragging) {
+        target = updateDropPreview(event.clientX, event.clientY);
+      }
+
+      cleanupDrag();
+
+      if (wasDragging && target) {
+        applyDrop(source, target);
+      }
+    }
+
+    function onTilePointerCancel() {
+      cleanupDrag();
+    }
+
+    function applyDrop(source, target) {
+      if (!data?.round || isSaving || isChecking) return;
+
+      if (
+        source.kind === "table" &&
+        (target.kind === "rack" || target.kind === "rack-tile") &&
+        !(data.round.retrievableTileIds ?? []).includes(source.tile.id)
+      ) {
+        showToast(t("game.notRetrievable"), "error");
+        return;
+      }
+
+      const newTable = data.round.table.map((set) => [...set]);
+      const newRack = [...rack];
+      let tile = source.tile;
+
+      if (source.kind === "rack") {
+        const index = newRack.findIndex((entry) => entry.id === tile.id);
+        if (index === -1) return;
+        newRack.splice(index, 1);
+      } else {
+        const location = tableLocation(newTable, tile.id);
+        if (!location) return;
+        newTable[location.setIndex].splice(location.tileIndex, 1);
+        if (newTable[location.setIndex].length === 0) {
+          newTable.splice(location.setIndex, 1);
+        }
+      }
+
+      if (target.kind === "table-tile") {
+        const location = tableLocation(newTable, target.tileId);
+        if (!location) return;
+        const insertAt =
+          location.tileIndex + (target.side === "after" ? 1 : 0);
+        newTable[location.setIndex].splice(insertAt, 0, tile);
+      } else if (target.kind === "table-set") {
+        const location = tableLocation(newTable, target.anchorTileId);
+        if (!location) return;
+        newTable[location.setIndex].push(tile);
+      } else if (target.kind === "table-empty") {
+        newTable.push([tile]);
+      } else if (target.kind === "rack-tile") {
+        const index = newRack.findIndex(
+          (entry) => entry.id === target.tileId,
+        );
+        if (index === -1) return;
+        newRack.splice(index + (target.side === "after" ? 1 : 0), 0, tile);
+      } else if (target.kind === "rack") {
+        newRack.push(tile);
+      }
+
+      const tableIds = newTable.map((set) => set.map((entry) => entry.id));
+      const rackIds = newRack.map((entry) => entry.id);
+      const previousTableIds = data.round.table.map((set) =>
+        set.map((entry) => entry.id),
+      );
+      const previousRackIds = data.round.rack.map((entry) => entry.id);
+
+      if (
+        JSON.stringify(tableIds) === JSON.stringify(previousTableIds) &&
+        JSON.stringify(rackIds) === JSON.stringify(previousRackIds)
+      ) {
+        return;
+      }
+
+      data.round.table = newTable;
+      data.round.rack = newRack;
+      rack = newRack;
+      rackOrder = rack.map((entry) => entry.id);
+      saveRackOrder(sessionId, saved.clientId, rack);
+
+      isSaving = true;
+      render();
+      persistMove(tableIds, rackIds);
+    }
+
+    async function persistMove(tableIds, rackIds) {
+      try {
+        const state = await requestJson("/api/client/move", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            clientId: saved.clientId,
+            table: tableIds,
+            rack: rackIds,
+          }),
+        });
+        if (disposed) return;
+        applyState(state);
+        render();
+      } catch (error) {
+        if (disposed) return;
+        isSaving = false;
+        showToast(
+          t(
+            error.payload?.code === "notRetrievable"
+              ? "game.notRetrievable"
+              : "game.moveRejected",
+          ),
+          "error",
+        );
+        await refresh({ quiet: true });
+      } finally {
+        if (!disposed && refs.turnCheck?.isConnected) {
+          isSaving = false;
+          render();
+        }
+      }
+    }
+
+    async function checkTurn() {
+      if (
+        !data?.round?.isCurrentPlayer ||
+        isChecking ||
+        isSaving ||
+        isDragging
+      ) {
+        return;
+      }
+
+      isChecking = true;
+      updateCheckButton();
+      refs.sortRuns.disabled = true;
+      refs.sortGroups.disabled = true;
+
+      try {
+        const result = await requestJson("/api/client/check", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            clientId: saved.clientId,
+          }),
+        });
+        if (disposed) return;
+
+        if (result.valid) {
+          applyState(result.state);
+          isChecking = false;
+          render();
+          showToast(
+            t("game.turnPassed", {
+              name: result.state.round?.currentPlayerName ?? "",
+            }),
+            "success",
+          );
+          return;
+        }
+
+        highlightInvalidTiles(result.invalidTileIds ?? []);
+        const reasonKey =
+          result.reason === "initialMeld"
+            ? "game.checkInitialMeld"
+            : result.reason === "initialMeldMixed"
+              ? "game.checkInitialMeldMixed"
+              : "game.checkInvalidTable";
+        showToast(t(reasonKey), "error");
+
+        await new Promise((resolve) => window.setTimeout(resolve, 950));
+        if (disposed) return;
+
+        applyState(result.state);
+        document
+          .querySelectorAll(".game-tile.is-invalid")
+          .forEach((tile) => tile.classList.remove("is-invalid"));
+        isChecking = false;
+        render();
+      } catch (error) {
+        if (disposed) return;
+        isChecking = false;
+        updateCheckButton();
+        showToast(t("game.checkError"), "error");
+        refresh({ quiet: true });
+      }
+    }
+
+    function highlightInvalidTiles(tileIds) {
+      const invalid = new Set(tileIds);
+      document.querySelectorAll(".game-tile").forEach((tileElement) => {
+        if (invalid.has(tileElement.dataset.tileId)) {
+          tileElement.classList.add("is-invalid");
+        }
+      });
     }
 
     function updateOverlay() {
@@ -2387,7 +3091,7 @@
     }
 
     function render() {
-      if (!data) return;
+      if (!data || isDragging || isChecking) return;
 
       const round = data.round;
       refs.gameRoundChip.textContent = round
@@ -2397,34 +3101,45 @@
         id: shortSessionId(data.sessionId),
       });
       refs.poolCount.textContent = round ? String(round.poolTileCount) : "–";
+      refs.rackArea.hidden = !(round && !round.waiting);
 
       renderPlayerRail();
-      renderTable();
-
-      if (round && !round.waiting) {
-        rack = applyRackOrder(round.rack, rackOrder);
-        refs.rackArea.hidden = false;
-      } else {
-        rack = [];
-        refs.rackArea.hidden = true;
-      }
-
       renderRack();
+      updateRackScrollControls();
+      renderTable();
+      renderTableHint();
       updateCheckButton();
       updateOverlay();
       syncTurnClock(round);
     }
 
     async function refresh({ quiet = false } = {}) {
-      if (requestInFlight || disposed) return;
+      if (
+        requestInFlight ||
+        disposed ||
+        isDragging ||
+        dragCandidate ||
+        isSaving ||
+        isChecking
+      ) {
+        return;
+      }
       requestInFlight = true;
 
       try {
         const state = await requestJson(
           clientStateEndpoint(sessionId, saved.clientId),
         );
-        if (disposed) return;
-        data = state;
+        if (
+          disposed ||
+          isDragging ||
+          dragCandidate ||
+          isSaving ||
+          isChecking
+        ) {
+          return;
+        }
+        applyState(state);
         render();
       } catch (error) {
         if (disposed) return;
@@ -2432,6 +3147,7 @@
         if (error.status === 404) {
           stopPolling();
           stopClock();
+          data = null;
           clearRegistration();
           const removed = error.payload?.code === "clientRemoved";
           renderGameNotice({
@@ -2490,9 +3206,19 @@
       renderRack();
     });
 
-    refs.turnCheck.addEventListener("click", () => {
-      showToast(t("game.movingSoon"), "info");
-    });
+    refs.turnCheck.addEventListener("click", checkTurn);
+    refs.rack.addEventListener("pointerdown", onTilePointerDown);
+    refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
+    refs.rackScrollLeft.addEventListener("click", () => scrollRack(-1));
+    refs.rackScrollRight.addEventListener("click", () => scrollRack(1));
+    refs.rackScroll.addEventListener("scroll", updateRackScrollControls);
+
+    function onResize() {
+      if (!data || isDragging || isChecking) return;
+      updateRackScrollControls();
+      renderTable();
+    }
+    window.addEventListener("resize", onResize);
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     clockTimer = window.setInterval(updateClockText, 250);

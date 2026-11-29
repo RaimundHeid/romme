@@ -103,7 +103,7 @@ subtracts the value of their own remaining tiles.
   The choice is remembered between visits. New GUI text must be added to both language
   catalogs, and server error messages must not be shown untranslated.
 
-### Step two — start of a round and game screen (this step)
+### Step two — start of a round and game screen (done)
 
 - A round has **2–4 players**. Before a round starts, registration is capped at four
   players; the fifth registration is rejected. After a round starts, further players may
@@ -112,7 +112,7 @@ subtracts the value of their own remaining tiles.
 - The administrator starts the round from the admin console. The server shuffles the
   complete 106-tile set, deals **14 random tiles** to every player, and keeps the
   remaining tiles in the pool. The **first player is chosen at random**; subsequent
-  turns follow registration order once turn ending is implemented.
+  turns follow registration order.
 - The client game screen shows all registered players on the left, with the client's
   own player at the bottom. Each player sees only their own rack; other players expose
   only their name, score, and tile count. The player whose turn it is has a clock in the
@@ -122,11 +122,28 @@ subtracts the value of their own remaining tiles.
   together, colours within each number. Jokers go last. The chosen order is remembered
   locally so polling does not reshuffle the rack.
 - The green check button appears to the right of the rack when it is that player's turn.
-  In this step it is a placeholder: tile moving, turn completion, and meld validation are
-  implemented later.
-- Deliberately not implemented yet: moving tiles from the rack to the table, rearranging
-  table tiles, drawing from the pool, validation of melds, the initial-meld 30-point
-  rule, turn ending, scoring, and subsequent rounds.
+
+### Step three — moving, snapping, and checking (this step)
+
+- A player can drag a single tile from the rack to the table, between table tiles, or
+  back to their rack. Table tiles form horizontal sets. Dropping on the left or right
+  half of a table tile inserts the tile beside it; dropping on empty table space starts
+  a new set. Tiles snap together into sets with a small gap; separate sets have a larger
+  gap.
+- The player may only take back tiles that were on their rack at the start of the turn.
+  Tiles that were already on the table cannot be moved into a rack.
+- Table sets are packed into lines. Tiles are kept at the same natural size as the rack
+  whenever an arrangement fits. Gaps are tightened and sets are re-packed before any
+  shrinking; only when no arrangement fits does the whole table shrink uniformly. The
+  table is never re-arranged while a tile is being dragged.
+- The green check validates every table set (groups, runs, and Joker substitutions) and,
+  if the player has not melded yet, the 30-point initial-meld rule. When a Joker can
+  represent more than one tile, the validator uses a valid interpretation that gives
+  the set its highest value. On failure the turn-start table and rack are restored and
+  the wrongly placed tiles are briefly highlighted. On success the turn passes to the
+  next player in registration order and that player's clock starts.
+- Deliberately not implemented yet: empty-rack detection and winning, scoring, drawing
+  from the pool, time limits, and starting subsequent rounds.
 
 ## Client interface — target behaviour
 
@@ -146,6 +163,8 @@ The following describes the finished client interface so later steps stay consis
 - When the check button is pressed and the state on the table is not compliant with the
   rules, the initial state at the start of the player's turn is restored. The wrongly
   placed tiles are briefly highlighted before the restore.
+- Table tiles are snap-connected into horizontal sets, kept at rack size whenever they
+  fit, and only shrink when the table is too crowded for any arrangement.
 
 ## Technical conventions
 
@@ -154,13 +173,16 @@ The following describes the finished client interface so later steps stay consis
 - Only one session exists at a time. `POST /api/admin/session` replaces it.
 - `POST /api/admin/session/round` deals the tiles and starts round one;
   `GET /api/client/state` returns a client's private game view.
+- `POST /api/client/move` replaces the table and current player's rack with a new
+  partition of the turn's tiles; `POST /api/client/check` validates, restores, and/or
+  passes the turn.
 - Session data is deleted when a new session is started or when the server restarts.
 - All administrative API routes (except login and the auth-status check) require a
   valid server-side admin session.
 - Server error messages are stable English identifiers; localized text lives in
   `web/i18n.js` so the GUI never displays untranslated server text.
-- The UI must remain usable with touch only: no hover-only controls, no drag-only
-  interactions, and controls with comfortable touch targets.
+- The UI must remain usable with touch only: no hover-only controls, drag interactions
+  must work with touch, and controls must have comfortable touch targets.
 - Player registration is **tab-scoped** (`sessionStorage`) so several players can be
   tested in one browser instance. Each new tab using the invite link becomes a separate
   client. The language choice remains in `localStorage`; the rack order is stored per
