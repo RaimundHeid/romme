@@ -117,10 +117,12 @@ subtracts the value of their own remaining tiles.
   own player at the bottom. Each player sees only their own rack; other players expose
   only their name, score, and tile count. The player whose turn it is has a clock in the
   centre of their avatar. There are no time limits, so the clock counts seconds upward.
-- The rack is at the bottom centre. **789** sorts it as runs: colours grouped together,
-  numbers ascending within each colour. **777** sorts it as groups: numbers grouped
-  together, colours within each number. Jokers go last. The chosen order is remembered
-  locally so polling does not reshuffle the rack.
+- The rack spans the complete bottom width and always has two rows. Tiles are split
+  evenly across the rows (for example 7 + 7 after the deal) and spread across the width;
+  an empty or nearly empty rack keeps the two-row, full-width tray. **789** sorts it as
+  runs: colours grouped together, numbers ascending within each colour. **777** sorts it
+  as groups: numbers grouped together, colours within each number. Jokers go last. The
+  chosen order is remembered locally so polling does not reshuffle the rack.
 - The green check button appears to the right of the rack when it is that player's turn.
 
 ### Step three — moving, snapping, and checking (this step)
@@ -158,8 +160,9 @@ The following describes the finished client interface so later steps stay consis
 
 - All registered players are shown on the left, with the client's own player at the
   bottom.
-- The remaining tiles of the current player are in the rack at the bottom centre. They
-  can be sorted with the **789** (runs by colour) and **777** (groups by number) buttons.
+- The remaining tiles of the current player are in a full-width, two-row rack at the
+  bottom. They can be sorted with the **789** (runs by colour) and **777** (groups by
+  number) buttons.
 - When it is a player's turn, the player can move a tile from their personal rack to the
   table or reorder the tiles on the table. The player is free to move all tiles during
   their turn.

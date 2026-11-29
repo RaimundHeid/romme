@@ -2083,11 +2083,7 @@
           </aside>
 
           <section class="rack-area" id="rack-area">
-            <button class="rack-scroll-button rack-scroll-button--left" id="rack-scroll-left" type="button" aria-label="${t("game.scrollRackLeft")}">‹</button>
-            <div class="rack-scroll" id="rack-scroll">
-              <div class="rack" id="rack" role="list" aria-label="${t("game.rackAria")}"></div>
-            </div>
-            <button class="rack-scroll-button rack-scroll-button--right" id="rack-scroll-right" type="button" aria-label="${t("game.scrollRackRight")}">›</button>
+            <div class="rack" id="rack" role="group" aria-label="${t("game.rackAria")}"></div>
           </section>
 
           <div class="game-overlay" id="game-overlay" hidden>
@@ -2172,10 +2168,7 @@
       tableSets: document.getElementById("table-sets"),
       tableHint: document.getElementById("table-hint"),
       rack: document.getElementById("rack"),
-      rackScroll: document.getElementById("rack-scroll"),
       rackArea: document.getElementById("rack-area"),
-      rackScrollLeft: document.getElementById("rack-scroll-left"),
-      rackScrollRight: document.getElementById("rack-scroll-right"),
       gameRoundChip: document.getElementById("game-round-chip"),
       gameSessionChip: document.getElementById("game-session-chip"),
       poolCount: document.getElementById("pool-count"),
@@ -2229,9 +2222,6 @@
       cleanupDrag();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("resize", onResize);
-      if (refs.rackScroll) {
-        refs.rackScroll.removeEventListener("scroll", updateRackScrollControls);
-      }
       if (refs.rack) {
         refs.rack.removeEventListener("pointerdown", onTilePointerDown);
       }
@@ -2373,17 +2363,45 @@
       return null;
     }
 
-    function baseTableTileWidth() {
-      const rackTile = refs.rack.querySelector(".game-tile");
-      if (rackTile) {
-        return rackTile.getBoundingClientRect().width;
-      }
-
+    function baseRackTileWidth() {
       const width = window.innerWidth;
       if (width <= 720) {
         return Math.min(44, Math.max(34, width * 0.105));
       }
+      if (window.innerHeight <= 700) {
+        return Math.min(48, Math.max(34, width * 0.036));
+      }
       return Math.min(58, Math.max(38, width * 0.0425));
+    }
+
+    function splitRackRows(tiles) {
+      const topCount = Math.ceil(tiles.length / 2);
+      return [tiles.slice(0, topCount), tiles.slice(topCount)];
+    }
+
+    function computeRackTileWidth() {
+      const baseWidth = baseRackTileWidth();
+      const areaStyle = getComputedStyle(refs.rackArea);
+      const rackStyle = getComputedStyle(refs.rack);
+      const availableWidth = Math.max(
+        80,
+        refs.rackArea.clientWidth -
+          parseFloat(areaStyle.paddingLeft) -
+          parseFloat(areaStyle.paddingRight) -
+          parseFloat(rackStyle.paddingLeft) -
+          parseFloat(rackStyle.paddingRight),
+      );
+      const maxPerRow = Math.max(1, Math.ceil(rack.length / 2));
+      const gap = Math.max(2, baseWidth * 0.06);
+      const width = Math.min(
+        baseWidth,
+        (availableWidth - (maxPerRow - 1) * gap) / maxPerRow,
+      );
+
+      return {
+        width: Math.max(18, width),
+        gap,
+      };
     }
 
     function computeTableLayout(sets, baseWidth) {
@@ -2501,13 +2519,12 @@
 
     function renderTable() {
       const sets = data?.round?.table ?? [];
-      const baseWidth = baseTableTileWidth();
+      const baseWidth = baseRackTileWidth();
       const layoutSignature = JSON.stringify({
         sets: sets.map((set) => set.map((tile) => tile.id)),
         width: refs.tableArea.clientWidth,
         height: refs.tableArea.clientHeight,
         baseWidth,
-        scrollable: refs.rackArea.classList.contains("is-scrollable"),
       });
 
       if (layoutSignature === lastTableLayoutSignature) {
@@ -2553,35 +2570,25 @@
     }
 
     function renderRack() {
-      refs.rack.replaceChildren(
-        ...rack.map((tile) => createTileElement(tile)),
-      );
+      const [topTiles, bottomTiles] = splitRackRows(rack);
+      const sizing = computeRackTileWidth();
+      refs.rack.style.setProperty("--rack-tile-w", `${sizing.width}px`);
+      refs.rack.style.setProperty("--rack-tile-gap", `${sizing.gap}px`);
+
+      const rows = [topTiles, bottomTiles].map((tiles) => {
+        const row = document.createElement("div");
+        row.className = "rack-row";
+        row.setAttribute("role", "list");
+        row.append(...tiles.map((tile) => createTileElement(tile)));
+        return row;
+      });
+      refs.rack.replaceChildren(...rows);
+
       const round = data?.round;
       const hasRack = Boolean(round) && !round.waiting;
       const canSort = hasRack && !isSaving && !isChecking && !isDragging;
       refs.sortRuns.disabled = !canSort || rack.length === 0;
       refs.sortGroups.disabled = !canSort || rack.length === 0;
-
-      window.requestAnimationFrame(updateRackScrollControls);
-    }
-
-    function updateRackScrollControls() {
-      if (isDragging) return;
-
-      const scroll = refs.rackScroll;
-      const maxScroll = scroll.scrollWidth - scroll.clientWidth;
-      const scrollable = maxScroll > 2;
-      refs.rackArea.classList.toggle("is-scrollable", scrollable);
-      refs.rackScrollLeft.disabled = !scrollable || scroll.scrollLeft <= 1;
-      refs.rackScrollRight.disabled =
-        !scrollable || scroll.scrollLeft >= maxScroll - 1;
-    }
-
-    function scrollRack(direction) {
-      refs.rackScroll.scrollBy({
-        left: direction * Math.max(120, refs.rackScroll.clientWidth * 0.7),
-        behavior: "smooth",
-      });
     }
 
     function renderTableHint() {
@@ -3206,7 +3213,6 @@
 
       renderPlayerRail();
       renderRack();
-      updateRackScrollControls();
       renderTable();
       renderTableHint();
       updateCheckButton();
@@ -3315,13 +3321,10 @@
     refs.drawButton.addEventListener("click", drawTile);
     refs.rack.addEventListener("pointerdown", onTilePointerDown);
     refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
-    refs.rackScrollLeft.addEventListener("click", () => scrollRack(-1));
-    refs.rackScrollRight.addEventListener("click", () => scrollRack(1));
-    refs.rackScroll.addEventListener("scroll", updateRackScrollControls);
 
     function onResize() {
       if (!data || isDragging || isChecking) return;
-      updateRackScrollControls();
+      renderRack();
       renderTable();
     }
     window.addEventListener("resize", onResize);
