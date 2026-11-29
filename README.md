@@ -55,9 +55,12 @@ binary.
    can remove a player after a confirmation dialog; removal deletes the player's roster
    entry, score, and access. The player has to scan the current QR code to rejoin.
 5. Once two to four players are registered, the host presses **Start round**. The server
-   shuffles the complete 106-tile set (104 numbered tiles and 2 Jokers), deals 14 tiles
-   to each player, and keeps the rest in the pool. The first player is chosen at random;
-   later players follow in registration order.
+   shuffles all participating players into a turn order and keeps it for the session.
+   The first round starts with the first player in that order, and turns follow the same
+   order; the next round's starter advances to the next position. Late registrants are
+   appended and removed players are dropped. The server also shuffles the complete
+   106-tile set (104 numbered tiles and 2 Jokers), deals 14 tiles to each player, and
+   keeps the rest in the pool.
 6. Each player moves to `/client/game`, where all player avatars are stacked directly on
    top of each other at the lower left, with the client's own player at the bottom. The
    current turn is marked by a clock counting seconds upward in the centre of that
@@ -167,7 +170,7 @@ to an untrusted network.
 | `GET` | `/api/admin/auth` | Report whether the current request has a valid admin session. |
 | `GET` | `/api/admin/session` | The active session with its creation timestamp and clients, or `null`. Requires admin auth. |
 | `POST` | `/api/admin/session` | Start a new session, deleting the previous one. Requires admin auth. |
-| `POST` | `/api/admin/session/round` | Deal 14 tiles to every player and start round one with a random first player. Requires admin auth. |
+| `POST` | `/api/admin/session/round` | Deal 14 tiles, shuffle the participating players into the session turn order, and start round one. Requires admin auth. |
 | `GET` | `/api/admin/session/qr.svg` | SVG QR code for the active session's registration URL. Requires admin auth. |
 | `DELETE` | `/api/admin/session/clients/<uuid>` | Remove a client from the active session. Requires admin auth. |
 | `GET` | `/api/register/session/<uuid>` | Validate that a registration session is still active. Pass `?clientId=<uuid>` to also verify that the device is still registered. |
@@ -204,7 +207,9 @@ restores the turn-start table and rack, appends one tile from the pool to the cu
 player's rack, and advances the turn; an empty pool returns `409` with code
 `poolEmpty`. A valid check by a player with an empty rack ends the round and applies
 scoring: each opponent loses the value of their remaining rack, and the winner gains the
-sum of all opponents' racks. A Joker left on a rack counts 30 points.
+sum of all opponents' racks. A Joker left on a rack counts 30 points. The session keeps
+the randomized player order; the next round's starting player is the next position in
+that order.
 
 ## Tests
 
@@ -217,10 +222,11 @@ attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
 player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
-meld and Joker validation (including 12-13-Joker runs and mixed colours), automatic
-splitting of runs at valid boundaries, turn passing, drawing (including without a move,
-after a failed check, and from an empty pool), round-end scoring including Joker values,
-removal during a round, round cancellation, QR
+meld and Joker validation (including 12-13-Joker runs and mixed colours), randomized
+turn order and next-round starter rotation, automatic splitting of runs at valid
+boundaries, turn passing, drawing (including without a move, after a failed check, and
+from an empty pool), round-end scoring including Joker values, removal during a round,
+round cancellation, QR
 generation, and SPA asset delivery including the English/German translation catalog.
 
 ## Project layout

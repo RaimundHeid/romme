@@ -110,10 +110,13 @@ a Joker left on a rack counts as 30 points.
   players; the fifth registration is rejected. After a round starts, further players may
   register but **wait for the next round**: they receive no tiles and see a waiting
   screen.
-- The administrator starts the round from the admin console. The server shuffles the
-  complete 106-tile set, deals **14 random tiles** to every player, and keeps the
-  remaining tiles in the pool. The **first player is chosen at random**; subsequent
-  turns follow registration order.
+- Before the first round, the server shuffles **all participating players** into a
+  turn order and keeps it for the session. The first round starts with the first player
+  in that order, and every turn follows the same order. For later rounds the starting
+  player advances to the next position in the kept order. Late registrants are appended
+  to the order; removed players are removed from it. The server shuffles the complete
+  106-tile set, deals **14 random tiles** to every player, and keeps the remaining tiles
+  in the pool.
 - The client game screen stacks all registered players' avatars directly on top of each
   other at the lower left, with a small vertical gap and the client's own player at the
   bottom. Each player sees only their own rack; other players expose only their name,
@@ -153,8 +156,8 @@ a Joker left on a rack counts as 30 points.
   already on the table. When a Joker can represent more than one tile, the validator
   uses a valid interpretation that gives the set its highest value. On failure the
   turn-start table and rack are restored and the wrongly placed tiles are briefly
-  highlighted. On success the turn passes to the next player in registration order and
-  that player's clock starts.
+  highlighted. On success the turn passes to the next player in the session's turn
+  order and that player's clock starts.
 - The **+** button above the check button draws exactly one random tile from the pool
   into the current player's rack and then passes the turn. Before drawing, the table and
   rack are restored to the turn-start state, so drawing also works without placing a
@@ -165,7 +168,9 @@ a Joker left on a rack counts as 30 points.
   total of all opponents' racks. Numbered tiles count their face value and a Joker
   counts 30. The result is shown as a winner overlay with the final scores, and the
   player cards display the updated scores.
-- Deliberately not implemented yet: time limits and starting subsequent rounds.
+- Deliberately not implemented yet: time limits and the admin flow for starting
+  subsequent rounds. The random turn order and next-round starter position are already
+  retained for when that flow is added.
 
 ## Client interface — target behaviour
 

@@ -197,6 +197,8 @@ struct Session {
     clients: Vec<ClientRecord>,
     round: Option<Round>,
     created_at: SystemTime,
+    turn_order: Vec<Uuid>,
+    next_starter_index: usize,
 }
 
 impl Session {
@@ -206,6 +208,8 @@ impl Session {
             clients: Vec::new(),
             round: None,
             created_at: SystemTime::now(),
+            turn_order: Vec::new(),
+            next_starter_index: 0,
         }
     }
 
@@ -220,8 +224,41 @@ impl Session {
         self.clients.iter().find(|client| client.id == client_id)
     }
 
+    /// Build the random turn order before the first round, then keep it in
+    /// sync with later registrations and removals. Late registrants join at
+    /// the end; the position of the next round's starter is retained.
+    fn sync_turn_order(&mut self) {
+        let client_ids = self
+            .clients
+            .iter()
+            .map(|client| client.id)
+            .collect::<Vec<_>>();
+
+        if self.turn_order.is_empty() {
+            self.turn_order = client_ids;
+            shuffle(&mut self.turn_order);
+            self.next_starter_index = 0;
+            return;
+        }
+
+        self.turn_order
+            .retain(|client_id| client_ids.contains(client_id));
+        for client_id in client_ids {
+            if !self.turn_order.contains(&client_id) {
+                self.turn_order.push(client_id);
+            }
+        }
+
+        if self.turn_order.is_empty() {
+            self.next_starter_index = 0;
+        } else {
+            self.next_starter_index %= self.turn_order.len();
+        }
+    }
+
     /// Deal 14 tiles to every registered player. Romme supports two to four
-    /// players per round; the first player is chosen at random.
+    /// players per round. A shuffled turn order is created before the first
+    /// round and kept for later rounds and every turn.
     fn start_round(&mut self) -> Result<(), ApiError> {
         if self.round.is_some() {
             return Err(
@@ -235,6 +272,12 @@ impl Session {
                 .with_code("playerCount"));
         }
 
+        self.sync_turn_order();
+        let turn_order = self.turn_order.clone();
+        let start_index = self.next_starter_index % turn_order.len();
+        let first_player = turn_order[start_index];
+        self.next_starter_index = (start_index + 1) % turn_order.len();
+
         let mut deck = full_tile_set();
         shuffle(&mut deck);
         let mut deck = deck.into_iter();
@@ -246,15 +289,7 @@ impl Session {
         }
         let pool = deck.collect::<Vec<_>>();
 
-        // Registration order is kept for later turns; only the starting player
-        // is random.
-        let participants = self
-            .clients
-            .iter()
-            .map(|client| client.id)
-            .collect::<Vec<_>>();
-        let random = Uuid::new_v4().as_u128();
-        let first_player = participants[(random % participants.len() as u128) as usize];
+        let participants = turn_order;
         let first_rack_snapshot = self
             .client(first_player)
             .map(|client| rack_tile_ids(&client.rack))
@@ -290,6 +325,32 @@ impl Session {
             .round
             .as_ref()
             .is_some_and(|round| round.participants.contains(&client_id));
+        let current_index = self
+            .round
+            .as_ref()
+            .filter(|round| round.current_player_id == client_id)
+            .and_then(|round| {
+                round
+                    .participants
+                    .iter()
+                    .position(|participant| *participant == client_id)
+            });
+
+        if let Some(position) = self
+            .turn_order
+            .iter()
+            .position(|participant| *participant == client_id)
+        {
+            self.turn_order.remove(position);
+            if position < self.next_starter_index && self.next_starter_index > 0 {
+                self.next_starter_index -= 1;
+            }
+            if self.turn_order.is_empty() {
+                self.next_starter_index = 0;
+            } else {
+                self.next_starter_index %= self.turn_order.len();
+            }
+        }
 
         self.clients.retain(|client| client.id != client_id);
 
@@ -307,12 +368,8 @@ impl Session {
 
             if round.participants.len() < 2 {
                 round_canceled = true;
-            } else if round.current_player_id == client_id {
-                next_current_player = self
-                    .clients
-                    .iter()
-                    .find(|client| round.participants.contains(&client.id))
-                    .map(|client| client.id);
+            } else if let Some(index) = current_index {
+                next_current_player = Some(round.participants[index % round.participants.len()]);
             }
         }
 
@@ -1953,6 +2010,9 @@ async fn register_client(
         turn_rack_snapshot: Vec::new(),
         has_initial_meld: false,
     });
+    if !session.turn_order.is_empty() && !session.turn_order.contains(&payload.client_id) {
+        session.turn_order.push(payload.client_id);
+    }
 
     Ok((
         StatusCode::CREATED,
@@ -2327,6 +2387,32 @@ mod tests {
         assert!(result.valid);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
         assert!(session.client(player_a).unwrap().has_initial_meld);
+    }
+
+    #[test]
+    fn shuffled_turn_order_is_kept_and_rotates_for_the_next_round() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.round = None;
+        session.turn_order.clear();
+        session.next_starter_index = 0;
+
+        session.start_round().unwrap();
+        let order = session.turn_order.clone();
+        assert_eq!(order.len(), 2);
+        assert!(order.contains(&player_a));
+        assert!(order.contains(&player_b));
+        let round = session.round.as_ref().unwrap();
+        assert_eq!(round.participants, order);
+        assert_eq!(round.current_player_id, order[0]);
+        assert_eq!(session.next_starter_index, 1);
+
+        // The same order is kept for the next round, whose starter advances
+        // to the next player in that order.
+        session.round = None;
+        session.start_round().unwrap();
+        assert_eq!(session.turn_order, order);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, order[1]);
+        assert_eq!(session.next_starter_index, 0);
     }
 
     #[test]
