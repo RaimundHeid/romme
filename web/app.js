@@ -2165,6 +2165,10 @@
               <h2 id="game-overlay-title"></h2>
               <p class="game-overlay-copy" id="game-overlay-copy"></p>
               <div class="game-final-scores" id="game-final-scores" hidden></div>
+              <button class="btn btn-primary game-overlay-start" id="overlay-start-round" type="button" hidden>
+                <span id="overlay-start-round-label">${t("player.startSession")}</span>
+              </button>
+              <p class="game-overlay-status" id="overlay-start-round-status" hidden></p>
             </div>
           </div>
         </main>
@@ -2232,6 +2236,7 @@
     }
 
     document.title = t("meta.gameTitle");
+    document.body.dataset.page = "game";
     app.innerHTML = gameShellMarkup();
     bindLanguageSwitch();
 
@@ -2262,6 +2267,9 @@
       overlayTitle: document.getElementById("game-overlay-title"),
       overlayCopy: document.getElementById("game-overlay-copy"),
       overlayScores: document.getElementById("game-final-scores"),
+      overlayStartRound: document.getElementById("overlay-start-round"),
+      overlayStartRoundLabel: document.getElementById("overlay-start-round-label"),
+      overlayStartRoundStatus: document.getElementById("overlay-start-round-status"),
     };
 
     let disposed = false;
@@ -2301,6 +2309,7 @@
       stopPolling();
       stopClock();
       cleanupDrag();
+      document.body.style.removeProperty("--game-toast-bottom");
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("resize", onResize);
       if (refs.rack) {
@@ -2345,6 +2354,8 @@
       refs.overlayKicker.textContent = kicker;
       refs.overlayTitle.textContent = title;
       refs.overlayCopy.textContent = copy;
+      refs.overlayStartRound.hidden = true;
+      refs.overlayStartRoundStatus.hidden = true;
       renderFinalScores(refs.overlayScores, scores);
     }
 
@@ -2353,6 +2364,8 @@
       refs.overlay.classList.remove("is-loading");
       refs.overlayScores.replaceChildren();
       refs.overlayScores.hidden = true;
+      refs.overlayStartRound.hidden = true;
+      refs.overlayStartRoundStatus.hidden = true;
     }
 
     function showRoundSummary({ title, copy, scores }) {
@@ -3231,6 +3244,36 @@
       window.location.assign("/player/register");
     }
 
+    async function startRoundFromGame() {
+      if (!data || data.round || isSaving || isChecking) return;
+      refs.overlayStartRound.disabled = true;
+
+      try {
+        const state = await requestJson("/api/player/start", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            playerId: saved.playerId,
+          }),
+        });
+        if (disposed) return;
+        applyState(state);
+        render();
+      } catch (error) {
+        if (disposed) return;
+        if (error.status === 409) {
+          await refresh({ quiet: true });
+          return;
+        }
+        if (error.status === 404) {
+          refresh({ quiet: true });
+          return;
+        }
+        showToast(t("player.startError"), "error");
+        refs.overlayStartRound.disabled = Boolean(data?.startReady);
+      }
+    }
+
     async function checkTurn() {
       if (
         !data?.round?.isCurrentPlayer ||
@@ -3386,6 +3429,42 @@
       });
     }
 
+    function updateLobbyStartControl() {
+      const button = refs.overlayStartRound;
+      const status = refs.overlayStartRoundStatus;
+      if (!button || !status) return;
+
+      if (data?.round) {
+        button.hidden = true;
+        status.hidden = true;
+        return;
+      }
+
+      const ready = Boolean(data?.startReady);
+      const readyCount = Number(data?.readyCount ?? 0);
+      const playerCount = Number(data?.playerCount ?? 0);
+
+      button.hidden = false;
+      button.disabled = ready;
+      refs.overlayStartRoundLabel.textContent = ready
+        ? t("player.startWaitingButton")
+        : t("player.startSession");
+      status.hidden = false;
+
+      if (playerCount < 2) {
+        status.textContent = t("player.startNeedsPlayers");
+      } else if (ready) {
+        status.textContent = t("player.startReadyStatus", {
+          count: playerCount,
+        });
+      } else {
+        status.textContent = t("player.startWaitingStatus", {
+          ready: readyCount,
+          count: playerCount,
+        });
+      }
+    }
+
     function updateOverlay() {
       const round = data?.round;
 
@@ -3416,10 +3495,21 @@
           copy: t("game.waitingHostCopy"),
           icon: ICONS.clock,
         });
+        updateLobbyStartControl();
         return;
       }
 
       hideGameOverlay();
+    }
+
+    function positionGameToasts() {
+      if (!refs.rackArea || refs.rackArea.hidden) {
+        document.body.style.setProperty("--game-toast-bottom", "190px");
+        return;
+      }
+      const top = refs.rackArea.getBoundingClientRect().top;
+      const bottom = Math.max(16, window.innerHeight - top + 14);
+      document.body.style.setProperty("--game-toast-bottom", `${bottom}px`);
     }
 
     function render() {
@@ -3443,6 +3533,7 @@
       updateCheckButton();
       updateOverlay();
       syncTurnClock(round);
+      positionGameToasts();
     }
 
     async function refresh({ quiet = false } = {}) {
@@ -3545,10 +3636,12 @@
     refs.turnCheck.addEventListener("click", checkTurn);
     refs.drawButton.addEventListener("click", drawTile);
     refs.leaveSession.addEventListener("click", leaveSession);
+    refs.overlayStartRound.addEventListener("click", startRoundFromGame);
     refs.rack.addEventListener("pointerdown", onTilePointerDown);
     refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
 
     function onResize() {
+      positionGameToasts();
       if (!data || isDragging || isChecking) return;
       renderRack();
       renderTable();

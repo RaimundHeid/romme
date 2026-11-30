@@ -281,7 +281,7 @@ impl Session {
                 .all(|player| self.start_votes.contains(&player.id))
     }
 
-    /// Record a player's Start-session vote and start the round when every
+    /// Record a player's Start-round vote and start the round when every
     /// currently present player has voted.
     fn mark_start(&mut self, player_id: Uuid) -> Result<bool, ApiError> {
         if let Some(round) = self.round.as_ref() {
@@ -324,7 +324,7 @@ impl Session {
         }
         if self.start_votes.len() != self.players.len() {
             return Err(ApiError::conflict(
-                "Every player must press Start session before the round can begin.",
+                "Every player must press Start round before the round can begin.",
             )
             .with_code("notAllReady"));
         }
@@ -2202,7 +2202,7 @@ async fn register_player(
             message: if joined_round {
                 "You joined the current round. Your tiles were drawn from the pool.".to_owned()
             } else {
-                "You are registered for this session. Press Start session when you are ready."
+                "You are registered for this session. Press Start round when you are ready."
                     .to_owned()
             },
         }),

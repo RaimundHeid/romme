@@ -7,8 +7,8 @@ Starting subsequent rounds comes later.
 
 The host opens `/admin`, starts a session, and shares a QR code. Players scan it, enter
 their name, and appear on the host's roster. Once two to four players are present, every
-player presses **Start session**; when all present players have pressed it, every player
-receives 14 hidden tiles and a random player takes the first turn. Players then see the
+player presses **Start round** in their player lobby; when all present players have
+pressed it, every player receives 14 hidden tiles and a random player takes the first turn. Players then see the
 dark game table with the roster on the left, their own rack at the bottom, a running turn
 clock, and the sort controls. Players can join during a round and draw their tiles from
 the current pool, and can leave at any time; a leaving player's rack tiles return to the
@@ -58,8 +58,8 @@ binary.
    whether that player is ready. The host can remove a player after a confirmation
    dialog; removal deletes the player's roster entry, score, and access. The player has
    to scan the current QR code to rejoin.
-5. Once two to four players are present, each player presses **Start session** on their
-   welcome page. The round starts automatically only after every present player has
+5. Once two to four players are present, each player presses **Start round** in their
+   player lobby (welcome page or game lobby). The round starts automatically only after every present player has
    pressed it. If a player leaves before the start, the remaining players can start once
    all of them are ready. The server shuffles all participating players into a turn order
    and keeps it for the session. The first round starts with the first player in that
@@ -188,7 +188,7 @@ to an untrusted network.
 | `DELETE` | `/api/admin/session/players/<uuid>` | Remove a player from the active session. Requires admin auth. |
 | `GET` | `/api/player/register/session/<uuid>` | Validate that a registration session is still active. Pass `?playerId=<uuid>` to also verify that the player is still registered. |
 | `POST` | `/api/player/register` | Register a player with `{ "sessionId", "playerId", "name" }`. |
-| `POST` | `/api/player/start` | Record a player's Start-session vote; starts the round automatically when every present player has voted. |
+| `POST` | `/api/player/start` | Record a player's Start-round vote; starts the round automatically when every present player has voted. |
 | `POST` | `/api/player/leave` | Remove a player from the session and return their rack tiles to the pool. |
 | `GET` | `/api/player/state?sessionId=<uuid>&playerId=<uuid>` | Game state for one player: roster, turn clock, pool count, table, readiness, and that player's private rack. |
 | `POST` | `/api/player/move` | Replace the table and current player's rack with a new partition of the turn's tiles. |
@@ -242,7 +242,7 @@ meld and Joker validation (including 12-13-Joker runs and mixed colours), random
 turn order and next-round starter rotation, automatic splitting of runs at valid
 boundaries, turn passing, no-play checks that draw from the pool, drawing (including
 without a move, after a failed check, and from an empty pool), round-end scoring
-including Joker values, all-present Start-session readiness, mid-round joining from the
+including Joker values, all-present Start-round readiness, mid-round joining from the
 pool, leaving a running round and returning rack tiles, the four-hour idle timeout,
 removal during a round, round cancellation, QR generation, and SPA asset delivery
 including the English/German translation catalog.

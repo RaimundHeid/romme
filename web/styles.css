@@ -5382,3 +5382,32 @@ body[data-page="admin"] .toast {
     font-size: 8px;
   }
 }
+
+/* Game lobby start and turn-info placement -------------------------------- */
+
+.game-overlay-start {
+  width: min(290px, 100%);
+  margin-top: 16px;
+}
+
+.game-overlay-status {
+  margin: 9px 0 0;
+  color: var(--game-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+body[data-page="game"] .toast-region {
+  left: 50%;
+  right: auto;
+  bottom: var(--game-toast-bottom, 190px);
+  transform: translateX(-50%);
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  body[data-page="game"] .toast-region {
+    width: min(390px, calc(100vw - 24px));
+  }
+}

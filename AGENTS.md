@@ -112,9 +112,9 @@ a Joker left on a rack counts as 30 points.
   free. A player who joins during a round receives up to **14 tiles from the current
   pool**, starts at score **0**, and participates in the remaining turns. No player waits
   for the next round.
-- Every present player must press **Start session** on their welcome page. The round
-  starts automatically only when every present player has pressed it and there are at
-  least two players. Players can leave during the lobby; if the remaining players have
+- Every present player must press **Start round** in their player lobby (welcome page or
+  game lobby). The round starts automatically only when every present player has pressed
+  it and there are at least two players. Players can leave during the lobby; if the remaining players have
   all pressed Start, the round starts. The admin cannot start the round on their own.
 - Before the first round, the server shuffles **all participating players** into a
   turn order and keeps it for the session. The first round starts with the first player
@@ -197,9 +197,9 @@ a Joker left on a rack counts as 30 points.
 - A session expires after four hours without an admin or player API call. Session
   activity is refreshed by the APIs; static assets and the `/admin` health check do not
   count.
-- Every present player sees **Start session** on their welcome page. Readiness is
-  recorded server-side; the round starts automatically when all present players are
-  ready. The admin console shows who is ready and cannot start the round itself.
+- Every present player sees **Start round** in their player lobby, including the game
+  lobby whenever no round is active. Readiness is recorded server-side; the round starts
+  automatically when all present players are ready. The admin console shows who is ready and cannot start the round itself.
 - Players can join or leave while a seat is free. A mid-round joiner draws up to 14
   tiles from the current pool and starts at score 0. A leaving player's rack tiles return
   to the pool; table tiles and the player's scores/registration are handled as described
@@ -237,7 +237,8 @@ The following describes the finished player interface so later steps stay consis
   provided every resulting set is valid and has at least three tiles.
 - When the round ends, a round-summary popup above the rack shows the winner, the
   winner's gain, and every player's final score without covering the surrounding
-  controls. Player cards also show the current score.
+  controls. Player cards also show the current score. Turn feedback from checks and
+  draws briefly appears above the rack as well.
 
 ## Technical conventions
 
