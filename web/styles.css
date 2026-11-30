@@ -4426,7 +4426,8 @@ a {
 }
 
 .game-tile--red .game-tile-value {
-  color: #cf3a2b;
+  /* 33% stronger red channel: (207, 58, 43) -> (255, 58, 43). */
+  color: #ff3a2b;
 }
 
 .game-tile--blue .game-tile-value {
@@ -4438,7 +4439,8 @@ a {
 }
 
 .game-tile--orange .game-tile-value {
-  color: #df741d;
+  /* 33% stronger yellow (green) channel: (223, 116, 29) -> (223, 154, 29). */
+  color: #df9a1d;
 }
 
 .game-tile-brand {
