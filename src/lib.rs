@@ -31,13 +31,14 @@ const DEFAULT_ADMIN_PASSWORD: &str = "Pb96wMZj";
 const ADMIN_COOKIE_NAME: &str = "romme_admin";
 const ADMIN_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 const MAX_LOGIN_FAILURES: u32 = 5;
 const MAX_PASSWORD_CHARS: usize = 512;
 
 /// Shared, in-memory state for the running server.
 ///
 /// There is deliberately no persistence layer: a server restart discards the
-/// only copy of the session and its clients. Admin logins are also held in
+/// only copy of the session and its players. Admin logins are also held in
 /// memory and are invalidated by a server restart.
 #[derive(Clone)]
 pub struct AppState {
@@ -192,24 +193,39 @@ struct ServerState {
     session: Option<Session>,
 }
 
+impl ServerState {
+    /// Expire the session after four hours without an admin or player call.
+    fn expire_idle_session(&mut self, now: Instant) {
+        if let Some(session) = self.session.as_ref()
+            && now.duration_since(session.last_activity) >= SESSION_IDLE_TIMEOUT
+        {
+            self.session = None;
+        }
+    }
+}
+
 struct Session {
     id: Uuid,
-    clients: Vec<ClientRecord>,
+    players: Vec<PlayerRecord>,
     round: Option<Round>,
     created_at: SystemTime,
+    last_activity: Instant,
     turn_order: Vec<Uuid>,
     next_starter_index: usize,
+    start_votes: HashSet<Uuid>,
 }
 
 impl Session {
     fn new() -> Self {
         Self {
             id: Uuid::new_v4(),
-            clients: Vec::new(),
+            players: Vec::new(),
             round: None,
             created_at: SystemTime::now(),
+            last_activity: Instant::now(),
             turn_order: Vec::new(),
             next_starter_index: 0,
+            start_votes: HashSet::new(),
         }
     }
 
@@ -220,32 +236,32 @@ impl Session {
             .as_millis() as u64
     }
 
-    fn client(&self, client_id: Uuid) -> Option<&ClientRecord> {
-        self.clients.iter().find(|client| client.id == client_id)
+    fn player(&self, player_id: Uuid) -> Option<&PlayerRecord> {
+        self.players.iter().find(|player| player.id == player_id)
     }
 
     /// Build the random turn order before the first round, then keep it in
     /// sync with later registrations and removals. Late registrants join at
     /// the end; the position of the next round's starter is retained.
     fn sync_turn_order(&mut self) {
-        let client_ids = self
-            .clients
+        let player_ids = self
+            .players
             .iter()
-            .map(|client| client.id)
+            .map(|player| player.id)
             .collect::<Vec<_>>();
 
         if self.turn_order.is_empty() {
-            self.turn_order = client_ids;
+            self.turn_order = player_ids;
             shuffle(&mut self.turn_order);
             self.next_starter_index = 0;
             return;
         }
 
         self.turn_order
-            .retain(|client_id| client_ids.contains(client_id));
-        for client_id in client_ids {
-            if !self.turn_order.contains(&client_id) {
-                self.turn_order.push(client_id);
+            .retain(|player_id| player_ids.contains(player_id));
+        for player_id in player_ids {
+            if !self.turn_order.contains(&player_id) {
+                self.turn_order.push(player_id);
             }
         }
 
@@ -254,6 +270,41 @@ impl Session {
         } else {
             self.next_starter_index %= self.turn_order.len();
         }
+    }
+
+    fn all_players_ready(&self) -> bool {
+        self.players.len() >= 2
+            && self.start_votes.len() == self.players.len()
+            && self
+                .players
+                .iter()
+                .all(|player| self.start_votes.contains(&player.id))
+    }
+
+    /// Record a player's Start-session vote and start the round when every
+    /// currently present player has voted.
+    fn mark_start(&mut self, player_id: Uuid) -> Result<bool, ApiError> {
+        if let Some(round) = self.round.as_ref() {
+            return Err(ApiError::conflict(if round.winner_id.is_some() {
+                "This round is already complete."
+            } else {
+                "This round has already started."
+            })
+            .with_code("roundActive"));
+        }
+        if self.player(player_id).is_none() {
+            return Err(ApiError::not_found(
+                "This player is no longer registered for this session.",
+            )
+            .with_code("playerRemoved"));
+        }
+
+        self.start_votes.insert(player_id);
+        if self.all_players_ready() {
+            self.start_round()?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Deal 14 tiles to every registered player. Romme supports two to four
@@ -267,9 +318,15 @@ impl Session {
             );
         }
 
-        if !(2..=4).contains(&self.clients.len()) {
+        if !(2..=4).contains(&self.players.len()) {
             return Err(ApiError::bad_request("A round needs two to four players.")
                 .with_code("playerCount"));
+        }
+        if self.start_votes.len() != self.players.len() {
+            return Err(ApiError::conflict(
+                "Every player must press Start session before the round can begin.",
+            )
+            .with_code("notAllReady"));
         }
 
         self.sync_turn_order();
@@ -282,27 +339,28 @@ impl Session {
         shuffle(&mut deck);
         let mut deck = deck.into_iter();
 
-        for client in &mut self.clients {
-            client.rack = deck.by_ref().take(14).collect();
-            client.has_initial_meld = false;
-            client.turn_rack_snapshot.clear();
+        for player in &mut self.players {
+            player.rack = deck.by_ref().take(14).collect();
+            player.has_initial_meld = false;
+            player.turn_rack_snapshot.clear();
         }
         let pool = deck.collect::<Vec<_>>();
 
         let participants = turn_order;
         let first_rack_snapshot = self
-            .client(first_player)
-            .map(|client| rack_tile_ids(&client.rack))
+            .player(first_player)
+            .map(|player| rack_tile_ids(&player.rack))
             .unwrap_or_default();
 
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == first_player)
+            .find(|player| player.id == first_player)
         {
-            client.turn_rack_snapshot = first_rack_snapshot;
+            player.turn_rack_snapshot = first_rack_snapshot;
         }
 
+        self.start_votes.clear();
         self.round = Some(Round {
             number: 1,
             participants,
@@ -320,26 +378,27 @@ impl Session {
 
     /// Removes a player and keeps the round consistent. Returns true when the
     /// round had to be canceled because fewer than two players remain.
-    fn remove_client(&mut self, client_id: Uuid) -> bool {
+    fn remove_player(&mut self, player_id: Uuid) -> bool {
+        self.start_votes.remove(&player_id);
         let was_participant = self
             .round
             .as_ref()
-            .is_some_and(|round| round.participants.contains(&client_id));
+            .is_some_and(|round| round.participants.contains(&player_id));
         let current_index = self
             .round
             .as_ref()
-            .filter(|round| round.current_player_id == client_id)
+            .filter(|round| round.current_player_id == player_id)
             .and_then(|round| {
                 round
                     .participants
                     .iter()
-                    .position(|participant| *participant == client_id)
+                    .position(|participant| *participant == player_id)
             });
 
         if let Some(position) = self
             .turn_order
             .iter()
-            .position(|participant| *participant == client_id)
+            .position(|participant| *participant == player_id)
         {
             self.turn_order.remove(position);
             if position < self.next_starter_index && self.next_starter_index > 0 {
@@ -352,7 +411,20 @@ impl Session {
             }
         }
 
-        self.clients.retain(|client| client.id != client_id);
+        if let Some(round) = self.round.as_mut()
+            && round.winner_id.is_none()
+            && let Some(player) = self
+                .players
+                .iter_mut()
+                .find(|player| player.id == player_id)
+        {
+            round.pool.append(&mut player.rack);
+        }
+        self.players.retain(|player| player.id != player_id);
+
+        if self.round.is_none() && self.all_players_ready() {
+            let _ = self.start_round();
+        }
 
         if !was_participant {
             return false;
@@ -364,7 +436,7 @@ impl Session {
         if let Some(round) = self.round.as_mut() {
             round
                 .participants
-                .retain(|participant| *participant != client_id);
+                .retain(|participant| *participant != player_id);
 
             if round.participants.len() < 2 {
                 round_canceled = true;
@@ -375,14 +447,14 @@ impl Session {
 
         if round_canceled {
             self.round = None;
-            for client in &mut self.clients {
-                client.rack.clear();
-                client.turn_rack_snapshot.clear();
+            for player in &mut self.players {
+                player.rack.clear();
+                player.turn_rack_snapshot.clear();
             }
         } else if let Some(next_player) = next_current_player {
             let rack_snapshot = self
-                .client(next_player)
-                .map(|client| rack_tile_ids(&client.rack))
+                .player(next_player)
+                .map(|player| rack_tile_ids(&player.rack))
                 .unwrap_or_default();
             let table_snapshot = self
                 .round
@@ -395,12 +467,12 @@ impl Session {
                 round.turn_started_at = SystemTime::now();
                 round.turn_table_snapshot = table_snapshot;
             }
-            if let Some(client) = self
-                .clients
+            if let Some(player) = self
+                .players
                 .iter_mut()
-                .find(|client| client.id == next_player)
+                .find(|player| player.id == next_player)
             {
-                client.turn_rack_snapshot = rack_snapshot;
+                player.turn_rack_snapshot = rack_snapshot;
             }
         }
 
@@ -412,7 +484,7 @@ impl Session {
     /// the player had on their rack at the start of the turn may go back there.
     fn apply_move(
         &mut self,
-        client_id: Uuid,
+        player_id: Uuid,
         table_ids: Vec<Vec<String>>,
         rack_ids: Vec<String>,
     ) -> Result<(), ApiError> {
@@ -431,21 +503,21 @@ impl Session {
                 .round
                 .as_ref()
                 .ok_or_else(|| ApiError::conflict("There is no active round."))?;
-            let client = self.client(client_id).ok_or_else(|| {
-                ApiError::not_found("This client is no longer registered for this session.")
-                    .with_code("clientRemoved")
+            let player = self.player(player_id).ok_or_else(|| {
+                ApiError::not_found("This player is no longer registered for this session.")
+                    .with_code("playerRemoved")
             })?;
 
             (
                 round.table.clone(),
-                client.rack.clone(),
+                player.rack.clone(),
                 round.turn_table_snapshot.clone(),
-                client.turn_rack_snapshot.clone(),
+                player.turn_rack_snapshot.clone(),
                 round.current_player_id,
             )
         };
 
-        if current_player_id != client_id {
+        if current_player_id != player_id {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
                 .with_code("notYourTurn"));
         }
@@ -537,12 +609,12 @@ impl Session {
         if let Some(round) = self.round.as_mut() {
             round.table = new_table;
         }
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == client_id)
+            .find(|player| player.id == player_id)
         {
-            client.rack = new_rack;
+            player.rack = new_rack;
         }
 
         Ok(())
@@ -551,22 +623,22 @@ impl Session {
     /// Restore the table and the current player's rack to the state they had at
     /// the start of the turn. The tiles are looked up by ID from the current
     /// table and rack, so all turn tiles must still be present.
-    fn restore_turn_start(&mut self, client_id: Uuid) -> Result<(), ApiError> {
+    fn restore_turn_start(&mut self, player_id: Uuid) -> Result<(), ApiError> {
         let (table_snapshot, rack_snapshot, table, rack) = {
             let round = self
                 .round
                 .as_ref()
                 .ok_or_else(|| ApiError::conflict("There is no active round."))?;
-            let client = self.client(client_id).ok_or_else(|| {
-                ApiError::not_found("This client is no longer registered for this session.")
-                    .with_code("clientRemoved")
+            let player = self.player(player_id).ok_or_else(|| {
+                ApiError::not_found("This player is no longer registered for this session.")
+                    .with_code("playerRemoved")
             })?;
 
             (
                 round.turn_table_snapshot.clone(),
-                client.turn_rack_snapshot.clone(),
+                player.turn_rack_snapshot.clone(),
                 round.table.clone(),
-                client.rack.clone(),
+                player.rack.clone(),
             )
         };
 
@@ -605,25 +677,25 @@ impl Session {
         if let Some(round) = self.round.as_mut() {
             round.table = restored_table;
         }
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == client_id)
+            .find(|player| player.id == player_id)
         {
-            client.rack = restored_rack;
+            player.rack = restored_rack;
         }
 
         Ok(())
     }
 
-    fn draw_pool_tile(&mut self, client_id: Uuid) -> Option<Tile> {
+    fn draw_pool_tile(&mut self, player_id: Uuid) -> Option<Tile> {
         let tile = self.round.as_mut()?.pool.pop()?;
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == client_id)
+            .find(|player| player.id == player_id)
         {
-            client.rack.push(tile.clone());
+            player.rack.push(tile.clone());
         }
         Some(tile)
     }
@@ -631,7 +703,7 @@ impl Session {
     /// Restore the turn-start state, draw one tile from the pool into the
     /// player's rack, and pass the turn. Drawing is available even when the
     /// player did not place a tile or after a failed check.
-    fn draw_tile(&mut self, client_id: Uuid) -> Result<Tile, ApiError> {
+    fn draw_tile(&mut self, player_id: Uuid) -> Result<Tile, ApiError> {
         if self
             .round
             .as_ref()
@@ -650,21 +722,21 @@ impl Session {
             (round.current_player_id, round.pool.is_empty())
         };
 
-        if current_player_id != client_id {
+        if current_player_id != player_id {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
                 .with_code("notYourTurn"));
         }
-        if self.client(client_id).is_none() {
+        if self.player(player_id).is_none() {
             return Err(ApiError::not_found(
-                "This client is no longer registered for this session.",
+                "This player is no longer registered for this session.",
             )
-            .with_code("clientRemoved"));
+            .with_code("playerRemoved"));
         }
         if pool_empty {
             return Err(ApiError::conflict("The tile pool is empty.").with_code("poolEmpty"));
         }
 
-        self.restore_turn_start(client_id)?;
+        self.restore_turn_start(player_id)?;
 
         let tile = self
             .round
@@ -672,12 +744,12 @@ impl Session {
             .and_then(|round| round.pool.pop())
             .ok_or_else(|| ApiError::conflict("The tile pool is empty.").with_code("poolEmpty"))?;
 
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == client_id)
+            .find(|player| player.id == player_id)
         {
-            client.rack.push(tile.clone());
+            player.rack.push(tile.clone());
         }
 
         if self.advance_turn().is_none() {
@@ -693,7 +765,7 @@ impl Session {
     /// restore the turn-start table and rack and return the tiles that should be
     /// highlighted. If it succeeds, mark the initial meld as done and pass the
     /// turn. Empty-rack detection and scoring are intentionally not handled yet.
-    fn check_turn(&mut self, client_id: Uuid) -> Result<CheckResult, ApiError> {
+    fn check_turn(&mut self, player_id: Uuid) -> Result<CheckResult, ApiError> {
         if self
             .round
             .as_ref()
@@ -709,22 +781,22 @@ impl Session {
                 .round
                 .as_ref()
                 .ok_or_else(|| ApiError::conflict("There is no active round."))?;
-            let client = self.client(client_id).ok_or_else(|| {
-                ApiError::not_found("This client is no longer registered for this session.")
-                    .with_code("clientRemoved")
+            let player = self.player(player_id).ok_or_else(|| {
+                ApiError::not_found("This player is no longer registered for this session.")
+                    .with_code("playerRemoved")
             })?;
 
             (
                 round.table.clone(),
-                client.rack.clone(),
+                player.rack.clone(),
                 round.turn_table_snapshot.clone(),
-                client.turn_rack_snapshot.clone(),
+                player.turn_rack_snapshot.clone(),
                 round.current_player_id,
-                client.has_initial_meld,
+                player.has_initial_meld,
             )
         };
 
-        if current_player_id != client_id {
+        if current_player_id != player_id {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
                 .with_code("notYourTurn"));
         }
@@ -753,7 +825,7 @@ impl Session {
             .collect::<HashSet<_>>();
         if new_tile_ids.is_empty() {
             if rack.is_empty() && table_valid && has_initial_meld {
-                self.finish_round(client_id);
+                self.finish_round(player_id);
                 return Ok(CheckResult {
                     valid: true,
                     reason: None,
@@ -765,8 +837,8 @@ impl Session {
 
             // No new rack tile reached the table: restore the turn-start
             // state, draw as a penalty when possible, and pass the turn.
-            self.restore_turn_start(client_id)?;
-            let drawn_tile = self.draw_pool_tile(client_id);
+            self.restore_turn_start(player_id)?;
+            let drawn_tile = self.draw_pool_tile(player_id);
             if self.advance_turn().is_none() {
                 return Err(ApiError::conflict(
                     "The next player could not be determined.",
@@ -836,7 +908,7 @@ impl Session {
             let mut seen = HashSet::new();
             invalid_tile_ids.retain(|tile_id| seen.insert(tile_id.clone()));
 
-            self.restore_turn_start(client_id)?;
+            self.restore_turn_start(player_id)?;
 
             return Ok(CheckResult {
                 valid: false,
@@ -851,16 +923,16 @@ impl Session {
             });
         }
 
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == client_id)
+            .find(|player| player.id == player_id)
         {
-            client.has_initial_meld = true;
+            player.has_initial_meld = true;
         }
 
         if rack.is_empty() {
-            self.finish_round(client_id);
+            self.finish_round(player_id);
             return Ok(CheckResult {
                 valid: true,
                 reason: None,
@@ -889,18 +961,18 @@ impl Session {
     /// subtract every opponent's own rack value from their score.
     fn finish_round(&mut self, winner_id: Uuid) -> i64 {
         let mut winner_gain = 0i64;
-        for client in &mut self.clients {
-            if client.id == winner_id {
+        for player in &mut self.players {
+            if player.id == winner_id {
                 continue;
             }
-            let loss = client.rack.iter().map(tile_score).sum::<i64>();
+            let loss = player.rack.iter().map(tile_score).sum::<i64>();
             winner_gain += loss;
-            client.score -= loss;
+            player.score -= loss;
         }
         if let Some(winner) = self
-            .clients
+            .players
             .iter_mut()
-            .find(|client| client.id == winner_id)
+            .find(|player| player.id == winner_id)
         {
             winner.score += winner_gain;
         }
@@ -923,8 +995,8 @@ impl Session {
         };
 
         let rack_snapshot = self
-            .client(next_player)
-            .map(|client| rack_tile_ids(&client.rack))
+            .player(next_player)
+            .map(|player| rack_tile_ids(&player.rack))
             .unwrap_or_default();
 
         if let Some(round) = self.round.as_mut() {
@@ -932,12 +1004,12 @@ impl Session {
             round.turn_started_at = SystemTime::now();
             round.turn_table_snapshot = table_snapshot;
         }
-        if let Some(client) = self
-            .clients
+        if let Some(player) = self
+            .players
             .iter_mut()
-            .find(|client| client.id == next_player)
+            .find(|player| player.id == next_player)
         {
-            client.turn_rack_snapshot = rack_snapshot;
+            player.turn_rack_snapshot = rack_snapshot;
         }
 
         Some(next_player)
@@ -947,20 +1019,17 @@ impl Session {
         SessionView {
             id: self.id,
             created_at: self.created_at_millis(),
-            register_url: format!("{base_url}/client/register?session={}", self.id),
+            register_url: format!("{base_url}/player/register?session={}", self.id),
             qr_url: "/api/admin/session/qr.svg".to_owned(),
-            clients: self
-                .clients
+            players: self
+                .players
                 .iter()
-                .map(|client| ClientView {
-                    name: client.name.clone(),
-                    uuid: client.id,
-                    score: client.score,
-                    tile_count: client.rack.len(),
-                    waiting: self
-                        .round
-                        .as_ref()
-                        .is_some_and(|round| !round.participants.contains(&client.id)),
+                .map(|player| PlayerView {
+                    name: player.name.clone(),
+                    uuid: player.id,
+                    score: player.score,
+                    tile_count: player.rack.len(),
+                    ready: self.start_votes.contains(&player.id),
                 })
                 .collect(),
             round: self.round.as_ref().map(|round| round.admin_view(self)),
@@ -968,7 +1037,7 @@ impl Session {
     }
 }
 
-struct ClientRecord {
+struct PlayerRecord {
     id: Uuid,
     name: String,
     score: i64,
@@ -992,8 +1061,8 @@ struct Round {
 impl Round {
     fn admin_view(&self, session: &Session) -> AdminRoundView {
         let current_player_name = session
-            .client(self.current_player_id)
-            .map(|client| client.name.clone())
+            .player(self.current_player_id)
+            .map(|player| player.name.clone())
             .unwrap_or_else(|| "Unknown player".to_owned());
 
         AdminRoundView {
@@ -1009,8 +1078,8 @@ impl Round {
             winner_id: self.winner_id,
             winner_name: self
                 .winner_id
-                .and_then(|winner_id| session.client(winner_id))
-                .map(|client| client.name.clone()),
+                .and_then(|winner_id| session.player(winner_id))
+                .map(|player| player.name.clone()),
             winner_gain: self.winner_gain,
         }
     }
@@ -1258,18 +1327,18 @@ struct SessionView {
     created_at: u64,
     register_url: String,
     qr_url: String,
-    clients: Vec<ClientView>,
+    players: Vec<PlayerView>,
     round: Option<AdminRoundView>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ClientView {
+struct PlayerView {
     name: String,
     uuid: Uuid,
     score: i64,
     tile_count: usize,
-    waiting: bool,
+    ready: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1304,31 +1373,35 @@ struct StartSessionResponse {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RemoveClientResponse {
+struct RemovePlayerResponse {
     session: SessionView,
-    removed_client_id: Uuid,
+    removed_player_id: Uuid,
     round_canceled: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ClientStateQuery {
+struct PlayerStateQuery {
     session_id: Uuid,
-    client_id: Uuid,
+    player_id: Uuid,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ClientStateResponse {
+struct PlayerStateResponse {
     session_id: Uuid,
-    client: ClientSummaryView,
+    player: PlayerSummaryView,
     players: Vec<ScoreboardPlayerView>,
-    round: Option<ClientRoundView>,
+    round: Option<PlayerRoundView>,
+    start_ready: bool,
+    ready_count: usize,
+    player_count: usize,
+    all_ready: bool,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ClientSummaryView {
+struct PlayerSummaryView {
     name: String,
     uuid: Uuid,
     score: i64,
@@ -1340,7 +1413,7 @@ struct ScoreboardPlayerView {
     name: String,
     score: i64,
     tile_count: usize,
-    waiting: bool,
+    ready: bool,
     is_self: bool,
     is_current_turn: bool,
     is_winner: bool,
@@ -1348,7 +1421,7 @@ struct ScoreboardPlayerView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ClientRoundView {
+struct PlayerRoundView {
     number: u32,
     current_player_id: Uuid,
     current_player_name: String,
@@ -1356,7 +1429,6 @@ struct ClientRoundView {
     turn_elapsed_seconds: u64,
     pool_tile_count: usize,
     is_current_player: bool,
-    waiting: bool,
     finished: bool,
     winner_id: Option<Uuid>,
     winner_name: Option<String>,
@@ -1371,7 +1443,7 @@ struct ClientRoundView {
 #[serde(rename_all = "camelCase")]
 struct MoveTilesRequest {
     session_id: Uuid,
-    client_id: Uuid,
+    player_id: Uuid,
     table: Vec<Vec<String>>,
     rack: Vec<String>,
 }
@@ -1380,7 +1452,7 @@ struct MoveTilesRequest {
 #[serde(rename_all = "camelCase")]
 struct CheckTurnRequest {
     session_id: Uuid,
-    client_id: Uuid,
+    player_id: Uuid,
 }
 
 #[derive(Debug, Serialize)]
@@ -1391,21 +1463,35 @@ struct CheckTurnResponse {
     invalid_tile_ids: Vec<String>,
     no_play: bool,
     drawn_tile: Option<Tile>,
-    state: ClientStateResponse,
+    state: PlayerStateResponse,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerStartRequest {
+    session_id: Uuid,
+    player_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerLeaveRequest {
+    session_id: Uuid,
+    player_id: Uuid,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DrawTileRequest {
     session_id: Uuid,
-    client_id: Uuid,
+    player_id: Uuid,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DrawTileResponse {
     drawn_tile: Tile,
-    state: ClientStateResponse,
+    state: PlayerStateResponse,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1416,21 +1502,21 @@ struct AdminLoginRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegistrationSessionQuery {
-    client_id: Option<Uuid>,
+    player_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegisterRequest {
     session_id: Uuid,
-    client_id: Uuid,
+    player_id: Uuid,
     name: String,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RegistrationResponse {
-    client_id: Uuid,
+    player_id: Uuid,
     name: String,
     score: i64,
     greeting: String,
@@ -1512,20 +1598,19 @@ impl IntoResponse for ApiError {
 pub fn app(state: AppState) -> Router {
     let protected_admin = Router::new()
         .route("/api/admin/session", get(admin_session).post(start_session))
-        .route("/api/admin/session/round", post(start_round))
         .route("/api/admin/session/qr.svg", get(session_qr))
         .route(
-            "/api/admin/session/clients/{client_id}",
-            delete(remove_client),
+            "/api/admin/session/players/{player_id}",
+            delete(remove_player),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin));
 
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/admin") }))
         .route("/admin", get(index))
-        .route("/client", get(index))
-        .route("/client/game", get(index))
-        .route("/client/register", get(index))
+        .route("/player", get(index))
+        .route("/player/game", get(index))
+        .route("/player/register", get(index))
         .route("/assets/styles.css", get(styles))
         .route("/assets/app.js", get(app_js))
         .route("/assets/i18n.js", get(i18n_js))
@@ -1533,16 +1618,22 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/auth", get(admin_auth_status))
         .merge(protected_admin)
-        .route("/api/register", post(register_client))
+        .route("/api/player/register", post(register_player))
         .route(
-            "/api/register/session/{session_id}",
+            "/api/player/register/session/{session_id}",
             get(validate_registration_session),
         )
-        .route("/api/client/state", get(client_state))
-        .route("/api/client/move", post(move_tiles))
-        .route("/api/client/check", post(check_turn))
-        .route("/api/client/draw", post(draw_tile))
+        .route("/api/player/state", get(player_state))
+        .route("/api/player/start", post(start_player_session))
+        .route("/api/player/leave", post(leave_player_session))
+        .route("/api/player/move", post(move_tiles))
+        .route("/api/player/check", post(check_turn))
+        .route("/api/player/draw", post(draw_tile))
         .fallback(spa_fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            session_activity,
+        ))
         .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -1666,7 +1757,7 @@ fn admin_token_from_headers(headers: &HeaderMap) -> Option<Uuid> {
 }
 
 fn login_attempt_key(headers: &HeaderMap) -> String {
-    for name in ["fly-client-ip", "x-forwarded-for"] {
+    for name in ["fly-player-ip", "x-forwarded-for"] {
         if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok())
             && let Some(first) = value
                 .split(',')
@@ -1732,10 +1823,11 @@ async fn start_session(
     })
 }
 
-async fn start_round(
+async fn remove_player(
     State(state): State<AppState>,
+    Path(player_id): Path<Uuid>,
     headers: HeaderMap,
-) -> Result<Json<AdminSessionResponse>, ApiError> {
+) -> Result<Json<RemovePlayerResponse>, ApiError> {
     let base_url = state.base_url(&headers);
     let mut server = state.inner.write().await;
     let session = server
@@ -1743,36 +1835,17 @@ async fn start_round(
         .as_mut()
         .ok_or_else(|| ApiError::not_found("There is no active session."))?;
 
-    session.start_round()?;
-
-    Ok(Json(AdminSessionResponse {
-        session: Some(session.view(&base_url)),
-    }))
-}
-
-async fn remove_client(
-    State(state): State<AppState>,
-    Path(client_id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<Json<RemoveClientResponse>, ApiError> {
-    let base_url = state.base_url(&headers);
-    let mut server = state.inner.write().await;
-    let session = server
-        .session
-        .as_mut()
-        .ok_or_else(|| ApiError::not_found("There is no active session."))?;
-
-    if session.client(client_id).is_none() {
+    if session.player(player_id).is_none() {
         return Err(ApiError::not_found(
-            "This client is no longer in the session.",
+            "This player is no longer in the session.",
         ));
     }
 
-    let round_canceled = session.remove_client(client_id);
+    let round_canceled = session.remove_player(player_id);
 
-    Ok(Json(RemoveClientResponse {
+    Ok(Json(RemovePlayerResponse {
         session: session.view(&base_url),
-        removed_client_id: client_id,
+        removed_player_id: player_id,
         round_canceled,
     }))
 }
@@ -1838,23 +1911,23 @@ async fn validate_registration_session(
             .with_code("sessionEnded")
         })?;
 
-    if let Some(client_id) = query.client_id
-        && session.client(client_id).is_none()
+    if let Some(player_id) = query.player_id
+        && session.player(player_id).is_none()
     {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
-            "This client is no longer registered for this session.",
+            "This player is no longer registered for this session.",
         )
-        .with_code("clientRemoved"));
+        .with_code("playerRemoved"));
     }
 
     Ok(Json(json!({ "valid": true })))
 }
 
-async fn client_state(
+async fn player_state(
     State(state): State<AppState>,
-    Query(query): Query<ClientStateQuery>,
-) -> Result<Json<ClientStateResponse>, ApiError> {
+    Query(query): Query<PlayerStateQuery>,
+) -> Result<Json<PlayerStateResponse>, ApiError> {
     let server = state.inner.read().await;
     let session = server
         .session
@@ -1865,28 +1938,68 @@ async fn client_state(
                 .with_code("sessionEnded")
         })?;
 
-    Ok(Json(client_state_response(session, query.client_id)?))
+    Ok(Json(player_state_response(session, query.player_id)?))
 }
 
-fn client_state_response(
+async fn start_player_session(
+    State(state): State<AppState>,
+    Json(payload): Json<PlayerStartRequest>,
+) -> Result<Json<PlayerStateResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    session.mark_start(payload.player_id)?;
+    Ok(Json(player_state_response(session, payload.player_id)?))
+}
+
+async fn leave_player_session(
+    State(state): State<AppState>,
+    Json(payload): Json<PlayerLeaveRequest>,
+) -> Result<StatusCode, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    if session.player(payload.player_id).is_none() {
+        return Err(
+            ApiError::not_found("This player is no longer registered for this session.")
+                .with_code("playerRemoved"),
+        );
+    }
+    session.remove_player(payload.player_id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn player_state_response(
     session: &Session,
-    client_id: Uuid,
-) -> Result<ClientStateResponse, ApiError> {
-    let client = session.client(client_id).ok_or_else(|| {
-        ApiError::not_found("This client is no longer registered for this session.")
-            .with_code("clientRemoved")
+    player_id: Uuid,
+) -> Result<PlayerStateResponse, ApiError> {
+    let player = session.player(player_id).ok_or_else(|| {
+        ApiError::not_found("This player is no longer registered for this session.")
+            .with_code("playerRemoved")
     })?;
 
     let round = session.round.as_ref();
     let players = session
-        .clients
+        .players
         .iter()
         .map(|entry| ScoreboardPlayerView {
             name: entry.name.clone(),
             score: entry.score,
             tile_count: entry.rack.len(),
-            waiting: round.is_some_and(|round| !round.participants.contains(&entry.id)),
-            is_self: entry.id == client_id,
+            ready: session.start_votes.contains(&entry.id),
+            is_self: entry.id == player_id,
             is_current_turn: round.is_some_and(|round| {
                 round.winner_id.is_none() && round.current_player_id == entry.id
             }),
@@ -1895,20 +2008,19 @@ fn client_state_response(
         .collect::<Vec<_>>();
 
     let round_view = round.map(|round| {
-        let waiting = !round.participants.contains(&client_id);
         let finished = round.winner_id.is_some();
-        let is_current_player = !finished && !waiting && round.current_player_id == client_id;
+        let is_current_player = !finished && round.current_player_id == player_id;
         let current_player_name = session
-            .client(round.current_player_id)
+            .player(round.current_player_id)
             .map(|player| player.name.clone())
             .unwrap_or_else(|| "Unknown player".to_owned());
-        let rack_ids = client
+        let rack_ids = player
             .rack
             .iter()
             .map(|tile| tile.id())
             .collect::<std::collections::HashSet<_>>();
         let retrievable_tile_ids = if is_current_player {
-            client
+            player
                 .turn_rack_snapshot
                 .iter()
                 .filter(|tile_id| !rack_ids.contains(tile_id.as_str()))
@@ -1918,7 +2030,7 @@ fn client_state_response(
             Vec::new()
         };
 
-        ClientRoundView {
+        PlayerRoundView {
             number: round.number,
             current_player_id: round.current_player_id,
             current_player_name,
@@ -1930,42 +2042,40 @@ fn client_state_response(
             },
             pool_tile_count: round.pool.len(),
             is_current_player,
-            waiting,
             finished,
             winner_id: round.winner_id,
             winner_name: round
                 .winner_id
-                .and_then(|winner_id| session.client(winner_id))
+                .and_then(|winner_id| session.player(winner_id))
                 .map(|player| player.name.clone()),
             winner_gain: round.winner_gain,
-            initial_meld_required: is_current_player && !client.has_initial_meld,
+            initial_meld_required: is_current_player && !player.has_initial_meld,
             retrievable_tile_ids,
             table: round.table.clone(),
-            // Never expose another player's rack.
-            rack: if waiting {
-                Vec::new()
-            } else {
-                client.rack.clone()
-            },
+            rack: player.rack.clone(),
         }
     });
 
-    Ok(ClientStateResponse {
+    Ok(PlayerStateResponse {
         session_id: session.id,
-        client: ClientSummaryView {
-            name: client.name.clone(),
-            uuid: client.id,
-            score: client.score,
+        player: PlayerSummaryView {
+            name: player.name.clone(),
+            uuid: player.id,
+            score: player.score,
         },
         players,
         round: round_view,
+        start_ready: session.start_votes.contains(&player_id),
+        ready_count: session.start_votes.len(),
+        player_count: session.players.len(),
+        all_ready: session.all_players_ready(),
     })
 }
 
 async fn move_tiles(
     State(state): State<AppState>,
     Json(payload): Json<MoveTilesRequest>,
-) -> Result<Json<ClientStateResponse>, ApiError> {
+) -> Result<Json<PlayerStateResponse>, ApiError> {
     let mut server = state.inner.write().await;
     let session = server
         .session
@@ -1975,9 +2085,9 @@ async fn move_tiles(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
-    session.apply_move(payload.client_id, payload.table, payload.rack)?;
+    session.apply_move(payload.player_id, payload.table, payload.rack)?;
 
-    Ok(Json(client_state_response(session, payload.client_id)?))
+    Ok(Json(player_state_response(session, payload.player_id)?))
 }
 
 async fn check_turn(
@@ -1993,8 +2103,8 @@ async fn check_turn(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
-    let result = session.check_turn(payload.client_id)?;
-    let state = client_state_response(session, payload.client_id)?;
+    let result = session.check_turn(payload.player_id)?;
+    let state = player_state_response(session, payload.player_id)?;
 
     Ok(Json(CheckTurnResponse {
         valid: result.valid,
@@ -2019,13 +2129,13 @@ async fn draw_tile(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
-    let drawn_tile = session.draw_tile(payload.client_id)?;
-    let state = client_state_response(session, payload.client_id)?;
+    let drawn_tile = session.draw_tile(payload.player_id)?;
+    let state = player_state_response(session, payload.player_id)?;
 
     Ok(Json(DrawTileResponse { drawn_tile, state }))
 }
 
-async fn register_client(
+async fn register_player(
     State(state): State<AppState>,
     Json(payload): Json<RegisterRequest>,
 ) -> Result<(StatusCode, Json<RegistrationResponse>), ApiError> {
@@ -2042,42 +2152,59 @@ async fn register_client(
             .with_code("sessionEnded")
         })?;
 
-    if session.client(payload.client_id).is_some() {
+    if session.player(payload.player_id).is_some() {
         return Err(
             ApiError::conflict("This device is already registered for this session.")
-                .with_code("duplicateClient"),
+                .with_code("duplicatePlayer"),
         );
     }
 
-    if session.round.is_none() && session.clients.len() >= 4 {
+    if session.players.len() >= 4 {
         return Err(ApiError::conflict(
-            "This session already has four players. Ask the host to start a new session.",
+            "This session already has four players. A player must leave before another can join.",
         )
         .with_code("sessionFull"));
     }
 
-    session.clients.push(ClientRecord {
-        id: payload.client_id,
+    let mut rack = Vec::new();
+    let mut joined_round = false;
+    if let Some(round) = session.round.as_mut()
+        && round.winner_id.is_none()
+    {
+        for _ in 0..14 {
+            if let Some(tile) = round.pool.pop() {
+                rack.push(tile);
+            }
+        }
+        round.participants.push(payload.player_id);
+        joined_round = true;
+    }
+
+    session.players.push(PlayerRecord {
+        id: payload.player_id,
         name: name.clone(),
         score: 0,
-        rack: Vec::new(),
+        rack,
         turn_rack_snapshot: Vec::new(),
         has_initial_meld: false,
     });
-    if !session.turn_order.is_empty() && !session.turn_order.contains(&payload.client_id) {
-        session.turn_order.push(payload.client_id);
+    if !session.turn_order.is_empty() && !session.turn_order.contains(&payload.player_id) {
+        session.turn_order.push(payload.player_id);
     }
 
     Ok((
         StatusCode::CREATED,
         Json(RegistrationResponse {
-            client_id: payload.client_id,
+            player_id: payload.player_id,
             name: name.clone(),
             score: 0,
             greeting: format!("Welcome, {name}!"),
-            message:
-                "You are registered for this session. Keep this page open until the round begins."
-                    .to_owned(),
+            message: if joined_round {
+                "You joined the current round. Your tiles were drawn from the pool.".to_owned()
+            } else {
+                "You are registered for this session. Press Start session when you are ready."
+                    .to_owned()
+            },
         }),
     ))
 }
@@ -2126,6 +2253,21 @@ async fn spa_fallback(request: Request) -> Response {
         INDEX_HTML,
     )
         .into_response()
+}
+
+/// Player and admin API calls count as session activity. Idle sessions are
+/// dropped before the request is handled; browser assets and health checks do
+/// not extend the session.
+async fn session_activity(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with("/api/") {
+        let now = Instant::now();
+        let mut server = state.inner.write().await;
+        server.expire_idle_session(now);
+        if let Some(session) = server.session.as_mut() {
+            session.last_activity = now;
+        }
+    }
+    next.run(request).await
 }
 
 /// Apply a small set of hardening headers to every response. TLS itself is
@@ -2235,8 +2377,8 @@ mod tests {
         let player_a = Uuid::new_v4();
         let player_b = Uuid::new_v4();
         let mut session = Session::new();
-        session.clients = vec![
-            ClientRecord {
+        session.players = vec![
+            PlayerRecord {
                 id: player_a,
                 name: "Ada".to_owned(),
                 score: 0,
@@ -2244,7 +2386,7 @@ mod tests {
                 has_initial_meld: false,
                 rack: rack_a,
             },
-            ClientRecord {
+            PlayerRecord {
                 id: player_b,
                 name: "Grace".to_owned(),
                 score: 0,
@@ -2370,12 +2512,12 @@ mod tests {
         assert!(result.valid);
         assert_eq!(result.reason, None);
         assert!(result.invalid_tile_ids.is_empty());
-        assert!(session.client(player_a).unwrap().has_initial_meld);
+        assert!(session.player(player_a).unwrap().has_initial_meld);
         let round = session.round.as_ref().unwrap();
         assert_eq!(round.current_player_id, player_b);
         assert_eq!(table_tile_count(&round.table), 3);
         assert_eq!(
-            session.client(player_b).unwrap().turn_rack_snapshot,
+            session.player(player_b).unwrap().turn_rack_snapshot,
             vec!["9b".to_owned()]
         );
     }
@@ -2412,7 +2554,7 @@ mod tests {
                 "{label}"
             );
             assert!(
-                session.client(player_a).unwrap().has_initial_meld,
+                session.player(player_a).unwrap().has_initial_meld,
                 "{label}"
             );
         }
@@ -2440,7 +2582,25 @@ mod tests {
         let result = session.check_turn(player_a).unwrap();
         assert!(result.valid);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
-        assert!(session.client(player_a).unwrap().has_initial_meld);
+        assert!(session.player(player_a).unwrap().has_initial_meld);
+    }
+
+    #[test]
+    fn idle_sessions_expire_after_four_hours() {
+        let (mut session, _, _) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.last_activity = Instant::now() - Duration::from_secs(4 * 60 * 60 + 1);
+        let mut server = ServerState {
+            session: Some(session),
+        };
+        server.expire_idle_session(Instant::now());
+        assert!(server.session.is_none());
+
+        let (session, _, _) = test_session(Vec::new(), Vec::new(), Vec::new());
+        let mut server = ServerState {
+            session: Some(session),
+        };
+        server.expire_idle_session(Instant::now());
+        assert!(server.session.is_some());
     }
 
     #[test]
@@ -2449,6 +2609,7 @@ mod tests {
         session.round = None;
         session.turn_order.clear();
         session.next_starter_index = 0;
+        session.start_votes.extend([player_a, player_b]);
 
         session.start_round().unwrap();
         let order = session.turn_order.clone();
@@ -2463,6 +2624,7 @@ mod tests {
         // The same order is kept for the next round, whose starter advances
         // to the next player in that order.
         session.round = None;
+        session.start_votes.extend([player_a, player_b]);
         session.start_round().unwrap();
         assert_eq!(session.turn_order, order);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, order[1]);
@@ -2482,12 +2644,12 @@ mod tests {
             number("13k", TileColor::Black, 13),
         ];
         let (mut session, player_a, player_b) = test_session(Vec::new(), rack_b, table);
-        for client in &mut session.clients {
-            if client.id == player_a {
-                client.has_initial_meld = true;
-                client.score = 10;
+        for player in &mut session.players {
+            if player.id == player_a {
+                player.has_initial_meld = true;
+                player.score = 10;
             } else {
-                client.score = 20;
+                player.score = 20;
             }
         }
 
@@ -2498,10 +2660,10 @@ mod tests {
         assert_eq!(round.winner_id, Some(player_a));
         assert_eq!(round.winner_gain, 50);
         assert_eq!(round.current_player_id, player_a);
-        assert_eq!(session.client(player_a).unwrap().score, 60);
-        assert_eq!(session.client(player_b).unwrap().score, -30);
+        assert_eq!(session.player(player_a).unwrap().score, 60);
+        assert_eq!(session.player(player_b).unwrap().score, -30);
 
-        let view = client_state_response(&session, player_a).unwrap();
+        let view = player_state_response(&session, player_a).unwrap();
         let round_view = view.round.unwrap();
         assert!(round_view.finished);
         assert_eq!(round_view.winner_name.as_deref(), Some("Ada"));
@@ -2523,9 +2685,9 @@ mod tests {
         ]];
         let (mut session, player_a, _) = test_session(Vec::new(), Vec::new(), table);
         session
-            .clients
+            .players
             .iter_mut()
-            .find(|client| client.id == player_a)
+            .find(|player| player.id == player_a)
             .unwrap()
             .has_initial_meld = true;
         session.check_turn(player_a).unwrap();
@@ -2548,9 +2710,9 @@ mod tests {
         let rack_a = vec![number("7b", TileColor::Blue, 7)];
         let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
         session
-            .clients
+            .players
             .iter_mut()
-            .find(|client| client.id == player_a)
+            .find(|player| player.id == player_a)
             .unwrap()
             .has_initial_meld = true;
 
@@ -2564,8 +2726,8 @@ mod tests {
         assert!(!result.no_play);
         assert!(result.drawn_tile.is_none());
         assert!(session.round.as_ref().unwrap().winner_id.is_none());
-        assert_eq!(session.client(player_a).unwrap().score, 0);
-        assert_eq!(session.client(player_b).unwrap().score, 0);
+        assert_eq!(session.player(player_a).unwrap().score, 0);
+        assert_eq!(session.player(player_b).unwrap().score, 0);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
     }
 
@@ -2575,9 +2737,9 @@ mod tests {
         let rack_b = vec![number("8b", TileColor::Blue, 8)];
         let (mut session, player_a, player_b) = test_session(rack_a, rack_b, Vec::new());
         session
-            .clients
+            .players
             .iter_mut()
-            .find(|client| client.id == player_a)
+            .find(|player| player.id == player_a)
             .unwrap()
             .has_initial_meld = true;
         let drawn = number("10b", TileColor::Blue, 10);
@@ -2589,7 +2751,7 @@ mod tests {
         assert_eq!(result.drawn_tile, Some(drawn));
         assert!(session.round.as_ref().unwrap().pool.is_empty());
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
-        let rack = &session.client(player_a).unwrap().rack;
+        let rack = &session.player(player_a).unwrap().rack;
         assert_eq!(rack.len(), 2);
         assert!(rack.iter().any(|tile| tile.id() == "10b"));
         assert!(session.round.as_ref().unwrap().winner_id.is_none());
@@ -2606,7 +2768,7 @@ mod tests {
         assert!(result.no_play);
         assert!(result.drawn_tile.is_none());
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
-        assert_eq!(session.client(player_a).unwrap().rack.len(), 1);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 1);
     }
 
     #[test]
@@ -2619,7 +2781,7 @@ mod tests {
         assert_eq!(error.status, StatusCode::CONFLICT);
         assert_eq!(error.code, Some("poolEmpty"));
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
-        assert_eq!(session.client(player_a).unwrap().rack.len(), 1);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 1);
     }
 
     #[test]
@@ -2641,7 +2803,7 @@ mod tests {
         assert!(session.round.as_ref().unwrap().table.is_empty());
         assert_eq!(
             session
-                .client(player_a)
+                .player(player_a)
                 .unwrap()
                 .rack
                 .iter()
@@ -2649,7 +2811,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["5r", "6r"]
         );
-        assert!(!session.client(player_a).unwrap().has_initial_meld);
+        assert!(!session.player(player_a).unwrap().has_initial_meld);
     }
 
     #[test]
@@ -2674,7 +2836,7 @@ mod tests {
         assert_eq!(result.reason, Some(CheckReason::InitialMeld));
         assert!(result.invalid_tile_ids.contains(&"2r".to_owned()));
         assert!(session.round.as_ref().unwrap().table.is_empty());
-        assert_eq!(session.client(player_a).unwrap().rack.len(), 3);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 3);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
     }
 
@@ -2815,7 +2977,7 @@ mod tests {
         assert!(!result.valid);
         assert_eq!(result.reason, Some(CheckReason::InitialMeldMixed));
         assert_eq!(session.round.as_ref().unwrap().table[0].len(), 3);
-        assert_eq!(session.client(player_a).unwrap().rack.len(), 1);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 1);
     }
 
     #[test]

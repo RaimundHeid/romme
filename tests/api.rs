@@ -116,39 +116,62 @@ async fn admin_session(app: &Router) -> Value {
     json
 }
 
-fn registration_body(session_id: &str, client_id: Uuid, name: &str) -> Value {
+fn registration_body(session_id: &str, player_id: Uuid, name: &str) -> Value {
     json!({
         "sessionId": session_id,
-        "clientId": client_id,
+        "playerId": player_id,
         "name": name,
     })
 }
 
 async fn register_player(app: &Router, session_id: &str, name: &str) -> Uuid {
-    let client_id = Uuid::new_v4();
+    let player_id = Uuid::new_v4();
     let (status, registration) = request_json(
         app,
         Method::POST,
-        "/api/register",
-        Some(registration_body(session_id, client_id, name)),
+        "/api/player/register",
+        Some(registration_body(session_id, player_id, name)),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(registration["name"], name);
-    client_id
+    player_id
 }
 
 async fn start_round(app: &Router) -> Value {
-    let (status, json) = request_json(app, Method::POST, "/api/admin/session/round", None).await;
-    assert_eq!(status, StatusCode::OK);
-    json["session"]["round"].clone()
+    let admin = admin_session(app).await;
+    let session = &admin["session"];
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = session["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|player| player["uuid"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+
+    for player_id in players {
+        let (status, _) = request_json(
+            app,
+            Method::POST,
+            "/api/player/start",
+            Some(json!({
+                "sessionId": session_id,
+                "playerId": player_id,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let admin = admin_session(app).await;
+    admin["session"]["round"].clone()
 }
 
-async fn client_state(app: &Router, session_id: &str, client_id: Uuid) -> (StatusCode, Value) {
+async fn player_state(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCode, Value) {
     request_json(
         app,
         Method::GET,
-        &format!("/api/client/state?sessionId={session_id}&clientId={client_id}"),
+        &format!("/api/player/state?sessionId={session_id}&playerId={player_id}"),
         None,
     )
     .await
@@ -165,17 +188,17 @@ fn tile_ids(rack: &Value) -> Vec<String> {
 async fn move_tiles(
     app: &Router,
     session_id: &str,
-    client_id: Uuid,
+    player_id: Uuid,
     table: Value,
     rack: Value,
 ) -> (StatusCode, Value) {
     request_json(
         app,
         Method::POST,
-        "/api/client/move",
+        "/api/player/move",
         Some(json!({
             "sessionId": session_id,
-            "clientId": client_id,
+            "playerId": player_id,
             "table": table,
             "rack": rack,
         })),
@@ -183,27 +206,53 @@ async fn move_tiles(
     .await
 }
 
-async fn check_turn(app: &Router, session_id: &str, client_id: Uuid) -> (StatusCode, Value) {
+async fn check_turn(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCode, Value) {
     request_json(
         app,
         Method::POST,
-        "/api/client/check",
+        "/api/player/check",
         Some(json!({
             "sessionId": session_id,
-            "clientId": client_id,
+            "playerId": player_id,
         })),
     )
     .await
 }
 
-async fn draw_tile(app: &Router, session_id: &str, client_id: Uuid) -> (StatusCode, Value) {
+async fn start_player(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCode, Value) {
     request_json(
         app,
         Method::POST,
-        "/api/client/draw",
+        "/api/player/start",
         Some(json!({
             "sessionId": session_id,
-            "clientId": client_id,
+            "playerId": player_id,
+        })),
+    )
+    .await
+}
+
+async fn leave_player(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCode, Value) {
+    request_json(
+        app,
+        Method::POST,
+        "/api/player/leave",
+        Some(json!({
+            "sessionId": session_id,
+            "playerId": player_id,
+        })),
+    )
+    .await
+}
+
+async fn draw_tile(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCode, Value) {
+    request_json(
+        app,
+        Method::POST,
+        "/api/player/draw",
+        Some(json!({
+            "sessionId": session_id,
+            "playerId": player_id,
         })),
     )
     .await
@@ -243,10 +292,9 @@ async fn admin_routes_require_authentication() {
         (Method::GET, "/api/admin/session"),
         (Method::POST, "/api/admin/session"),
         (Method::GET, "/api/admin/session/qr.svg"),
-        (Method::POST, "/api/admin/session/round"),
         (
             Method::DELETE,
-            "/api/admin/session/clients/00000000-0000-0000-0000-000000000000",
+            "/api/admin/session/players/00000000-0000-0000-0000-000000000000",
         ),
     ] {
         let (status, _, _) = send_request(&app, method, uri, None, None).await;
@@ -357,10 +405,10 @@ async fn starts_a_session_and_returns_the_public_registration_link() {
     assert!(session["createdAt"].as_u64().unwrap() > 0);
     assert_eq!(
         session["registerUrl"],
-        format!("https://romme.example/client/register?session={session_id}")
+        format!("https://romme.example/player/register?session={session_id}")
     );
     assert_eq!(session["qrUrl"], "/api/admin/session/qr.svg");
-    assert_eq!(session["clients"], json!([]));
+    assert_eq!(session["players"], json!([]));
 
     let (status, headers, svg) =
         request(&app, Method::GET, "/api/admin/session/qr.svg", None).await;
@@ -380,21 +428,21 @@ async fn rebuilding_a_session_deletes_the_previous_session_and_its_players() {
     let (status, created) = request_json(&app, Method::POST, "/api/admin/session", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(created["terminatedSessionId"], first_id);
-    assert_eq!(created["session"]["clients"], json!([]));
+    assert_eq!(created["session"]["players"], json!([]));
     assert_eq!(created["session"]["round"], Value::Null);
 
     let second_id = created["session"]["id"].as_str().unwrap();
     assert_ne!(second_id, first_id);
     assert_eq!(
         created["session"]["registerUrl"],
-        format!("https://romme.example/client/register?session={second_id}")
+        format!("https://romme.example/player/register?session={second_id}")
     );
 
     // The old registration URL no longer validates or accepts players.
     let (status, json) = request_json(
         &app,
         Method::GET,
-        &format!("/api/register/session/{first_id}"),
+        &format!("/api/player/register/session/{first_id}"),
         None,
     )
     .await;
@@ -404,30 +452,30 @@ async fn rebuilding_a_session_deletes_the_previous_session_and_its_players() {
     let (status, _) = request_json(
         &app,
         Method::POST,
-        "/api/register",
+        "/api/player/register",
         Some(registration_body(&first_id, Uuid::new_v4(), "Grace")),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
     // The new session starts empty.
-    assert_eq!(admin_session(&app).await["session"]["clients"], json!([]));
+    assert_eq!(admin_session(&app).await["session"]["players"], json!([]));
 }
 
 #[tokio::test]
-async fn registers_a_client_and_lists_name_uuid_and_score_for_the_admin() {
+async fn registers_a_player_and_lists_name_uuid_and_score_for_the_admin() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap();
-    let client_id = Uuid::new_v4();
+    let player_id = Uuid::new_v4();
 
     let (status, registration) = request_json(
         &app,
         Method::POST,
-        "/api/register",
+        "/api/player/register",
         Some(registration_body(
             session_id,
-            client_id,
+            player_id,
             "  Ada   Lovelace ",
         )),
     )
@@ -435,7 +483,7 @@ async fn registers_a_client_and_lists_name_uuid_and_score_for_the_admin() {
 
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(registration["name"], "Ada Lovelace");
-    assert_eq!(registration["clientId"], client_id.to_string());
+    assert_eq!(registration["playerId"], player_id.to_string());
     assert_eq!(registration["score"], 0);
     assert_eq!(registration["greeting"], "Welcome, Ada Lovelace!");
     assert!(
@@ -446,25 +494,25 @@ async fn registers_a_client_and_lists_name_uuid_and_score_for_the_admin() {
     );
 
     let admin_session = admin_session(&app).await;
-    let clients = admin_session["session"]["clients"].as_array().unwrap();
-    assert_eq!(clients.len(), 1);
-    assert_eq!(clients[0]["name"], "Ada Lovelace");
-    assert_eq!(clients[0]["uuid"], client_id.to_string());
-    assert_eq!(clients[0]["score"], 0);
+    let players = admin_session["session"]["players"].as_array().unwrap();
+    assert_eq!(players.len(), 1);
+    assert_eq!(players[0]["name"], "Ada Lovelace");
+    assert_eq!(players[0]["uuid"], player_id.to_string());
+    assert_eq!(players[0]["score"], 0);
 }
 
 #[tokio::test]
-async fn rejects_duplicate_client_registrations() {
+async fn rejects_duplicate_player_registrations() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap();
-    let client_id = Uuid::new_v4();
+    let player_id = Uuid::new_v4();
 
     let (status, _) = request_json(
         &app,
         Method::POST,
-        "/api/register",
-        Some(registration_body(session_id, client_id, "Ada")),
+        "/api/player/register",
+        Some(registration_body(session_id, player_id, "Ada")),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -472,8 +520,8 @@ async fn rejects_duplicate_client_registrations() {
     let (status, _) = request_json(
         &app,
         Method::POST,
-        "/api/register",
-        Some(registration_body(session_id, client_id, "Ada again")),
+        "/api/player/register",
+        Some(registration_body(session_id, player_id, "Ada again")),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -485,7 +533,7 @@ async fn rejects_registration_without_an_active_session() {
     let (status, _) = request_json(
         &app,
         Method::POST,
-        "/api/register",
+        "/api/player/register",
         Some(registration_body(
             &Uuid::new_v4().to_string(),
             Uuid::new_v4(),
@@ -505,7 +553,7 @@ async fn validates_only_the_active_registration_session() {
     let (status, json) = request_json(
         &app,
         Method::GET,
-        &format!("/api/register/session/{session_id}"),
+        &format!("/api/player/register/session/{session_id}"),
         None,
     )
     .await;
@@ -515,7 +563,7 @@ async fn validates_only_the_active_registration_session() {
     let (status, _) = request_json(
         &app,
         Method::GET,
-        &format!("/api/register/session/{}", Uuid::new_v4()),
+        &format!("/api/player/register/session/{}", Uuid::new_v4()),
         None,
     )
     .await;
@@ -523,7 +571,7 @@ async fn validates_only_the_active_registration_session() {
 }
 
 #[tokio::test]
-async fn admin_can_remove_a_client_from_the_session() {
+async fn admin_can_remove_a_player_from_the_session() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap().to_owned();
@@ -533,22 +581,22 @@ async fn admin_can_remove_a_client_from_the_session() {
     let (status, removed) = request_json(
         &app,
         Method::DELETE,
-        &format!("/api/admin/session/clients/{ada}"),
+        &format!("/api/admin/session/players/{ada}"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(removed["removedClientId"], ada.to_string());
+    assert_eq!(removed["removedPlayerId"], ada.to_string());
 
     let admin_session = admin_session(&app).await;
-    let clients = admin_session["session"]["clients"].as_array().unwrap();
-    assert_eq!(clients.len(), 1);
-    assert_eq!(clients[0]["uuid"], grace.to_string());
+    let players = admin_session["session"]["players"].as_array().unwrap();
+    assert_eq!(players.len(), 1);
+    assert_eq!(players[0]["uuid"], grace.to_string());
 
     let (status, _) = request_json(
         &app,
         Method::DELETE,
-        &format!("/api/admin/session/clients/{ada}"),
+        &format!("/api/admin/session/players/{ada}"),
         None,
     )
     .await;
@@ -559,17 +607,17 @@ async fn admin_can_remove_a_client_from_the_session() {
     let (status, json) = request_json(
         &app,
         Method::GET,
-        &format!("/api/register/session/{session_id}?clientId={ada}"),
+        &format!("/api/player/register/session/{session_id}?playerId={ada}"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(json["code"], "clientRemoved");
+    assert_eq!(json["code"], "playerRemoved");
 
     let (status, _) = request_json(
         &app,
         Method::GET,
-        &format!("/api/register/session/{session_id}"),
+        &format!("/api/player/register/session/{session_id}"),
         None,
     )
     .await;
@@ -577,12 +625,12 @@ async fn admin_can_remove_a_client_from_the_session() {
 }
 
 #[tokio::test]
-async fn removing_a_client_without_a_session_is_not_found() {
+async fn removing_a_player_without_a_session_is_not_found() {
     let app = test_app();
     let (status, _) = request_json(
         &app,
         Method::DELETE,
-        &format!("/api/admin/session/clients/{}", Uuid::new_v4()),
+        &format!("/api/admin/session/players/{}", Uuid::new_v4()),
         None,
     )
     .await;
@@ -599,7 +647,7 @@ async fn validates_player_names() {
         let (status, _) = request_json(
             &app,
             Method::POST,
-            "/api/register",
+            "/api/player/register",
             Some(registration_body(session_id, Uuid::new_v4(), name)),
         )
         .await;
@@ -610,7 +658,7 @@ async fn validates_player_names() {
     let (status, _) = request_json(
         &app,
         Method::POST,
-        "/api/register",
+        "/api/player/register",
         Some(registration_body(session_id, Uuid::new_v4(), &too_long)),
     )
     .await;
@@ -621,7 +669,7 @@ async fn validates_player_names() {
     let (status, _) = request_json(
         &app,
         Method::POST,
-        "/api/register",
+        "/api/player/register",
         Some(registration_body(session_id, Uuid::new_v4(), &longest)),
     )
     .await;
@@ -644,14 +692,14 @@ async fn serves_the_spa_and_both_language_catalogs() {
     assert!(html.contains("/assets/i18n.js"));
 
     let (status, headers, _) =
-        send_request(&app, Method::GET, "/client/register", None, None).await;
+        send_request(&app, Method::GET, "/player/register", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         headers.get(header::CONTENT_TYPE).unwrap(),
         "text/html; charset=utf-8"
     );
 
-    for path in ["/client", "/client/game"] {
+    for path in ["/player", "/player/game"] {
         let (status, headers, _) = send_request(&app, Method::GET, path, None, None).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(
@@ -755,20 +803,19 @@ async fn starts_a_round_and_deals_fourteen_hidden_tiles_to_every_player() {
     assert!(players.iter().any(|id| id.to_string() == current_player_id));
 
     let admin = admin_session(&app).await;
-    let clients = admin["session"]["clients"].as_array().unwrap();
-    assert_eq!(clients.len(), 4);
-    for client in clients {
-        assert_eq!(client["tileCount"], 14);
+    let admin_players = admin["session"]["players"].as_array().unwrap();
+    assert_eq!(admin_players.len(), 4);
+    for player in admin_players {
+        assert_eq!(player["tileCount"], 14);
     }
 
     let mut all_tile_ids = Vec::new();
     let mut current_turns = 0;
     for player in players {
-        let (status, state) = client_state(&app, &session_id, player).await;
+        let (status, state) = player_state(&app, &session_id, player).await;
         assert_eq!(status, StatusCode::OK);
 
         let round = &state["round"];
-        assert_eq!(round["waiting"], false);
         assert_eq!(round["rack"].as_array().unwrap().len(), 14);
         assert_eq!(round["table"], json!([]));
         assert_eq!(round["poolTileCount"], 50);
@@ -803,11 +850,14 @@ async fn a_round_needs_at_least_two_players() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap();
-    register_player(&app, session_id, "Ada").await;
+    let ada = register_player(&app, session_id, "Ada").await;
 
-    let (status, json) = request_json(&app, Method::POST, "/api/admin/session/round", None).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(json["code"], "playerCount");
+    let (status, state) = start_player(&app, session_id, ada).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["startReady"], true);
+    assert_eq!(state["round"], Value::Null);
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"], Value::Null);
 }
 
 #[tokio::test]
@@ -824,7 +874,7 @@ async fn registration_is_capped_at_four_before_a_round() {
     let (status, json) = request_json(
         &app,
         Method::POST,
-        "/api/register",
+        "/api/player/register",
         Some(registration_body(session_id, fifth, "Barbara")),
     )
     .await;
@@ -832,11 +882,11 @@ async fn registration_is_capped_at_four_before_a_round() {
     assert_eq!(json["code"], "sessionFull");
 
     let admin = admin_session(&app).await;
-    assert_eq!(admin["session"]["clients"].as_array().unwrap().len(), 4);
+    assert_eq!(admin["session"]["players"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]
-async fn late_registrants_wait_for_the_next_round() {
+async fn late_joiners_get_tiles_from_the_current_pool() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap().to_owned();
@@ -845,12 +895,13 @@ async fn late_registrants_wait_for_the_next_round() {
 
     let round = start_round(&app).await;
     assert!(round["currentPlayerId"].as_str().is_some());
+    assert_eq!(round["poolTileCount"], 78);
 
     let linus = register_player(&app, &session_id, "Linus").await;
-    let (status, state) = client_state(&app, &session_id, linus).await;
+    let (status, state) = player_state(&app, &session_id, linus).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(state["round"]["waiting"], true);
-    assert_eq!(state["round"]["rack"], json!([]));
+    assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
+    assert_eq!(state["round"]["poolTileCount"], 64);
     assert_eq!(state["round"]["isCurrentPlayer"], false);
 
     let players = state["players"].as_array().unwrap();
@@ -859,20 +910,18 @@ async fn late_registrants_wait_for_the_next_round() {
         .iter()
         .find(|entry| entry["name"] == "Linus")
         .unwrap();
-    assert_eq!(linus_view["tileCount"], 0);
-    assert_eq!(linus_view["waiting"], true);
+    assert_eq!(linus_view["tileCount"], 14);
     assert_eq!(linus_view["isCurrentTurn"], false);
 
-    // Both original participants keep their hands.
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"]["participantCount"], 3);
+    assert_eq!(admin["session"]["round"]["poolTileCount"], 64);
+
     for player in [ada, grace] {
-        let (status, state) = client_state(&app, &session_id, player).await;
+        let (status, state) = player_state(&app, &session_id, player).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
-        for entry in state["players"].as_array().unwrap() {
-            if entry["waiting"] == false {
-                assert_eq!(entry["tileCount"], 14);
-            }
-        }
+        assert_eq!(state["players"].as_array().unwrap().len(), 3);
     }
 }
 
@@ -881,12 +930,12 @@ async fn a_round_cannot_be_started_twice() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap();
-    register_player(&app, session_id, "Ada").await;
+    let ada = register_player(&app, session_id, "Ada").await;
     register_player(&app, session_id, "Grace").await;
 
     start_round(&app).await;
 
-    let (status, json) = request_json(&app, Method::POST, "/api/admin/session/round", None).await;
+    let (status, json) = start_player(&app, session_id, ada).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(json["code"], "roundActive");
 }
@@ -905,7 +954,7 @@ async fn removing_a_player_during_a_round_updates_the_remaining_hands() {
     let (status, removed) = request_json(
         &app,
         Method::DELETE,
-        &format!("/api/admin/session/clients/{linus}"),
+        &format!("/api/admin/session/players/{linus}"),
         None,
     )
     .await;
@@ -913,12 +962,12 @@ async fn removing_a_player_during_a_round_updates_the_remaining_hands() {
     assert_eq!(removed["roundCanceled"], false);
     assert_eq!(removed["session"]["round"]["participantCount"], 2);
 
-    let (status, state) = client_state(&app, &session_id, linus).await;
+    let (status, state) = player_state(&app, &session_id, linus).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(state["code"], "clientRemoved");
+    assert_eq!(state["code"], "playerRemoved");
 
     for player in [ada, grace] {
-        let (status, state) = client_state(&app, &session_id, player).await;
+        let (status, state) = player_state(&app, &session_id, player).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
         assert_eq!(state["players"].as_array().unwrap().len(), 2);
@@ -938,35 +987,35 @@ async fn removing_down_to_one_player_cancels_the_round() {
     let (status, removed) = request_json(
         &app,
         Method::DELETE,
-        &format!("/api/admin/session/clients/{grace}"),
+        &format!("/api/admin/session/players/{grace}"),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(removed["roundCanceled"], true);
     assert_eq!(removed["session"]["round"], Value::Null);
-    assert_eq!(removed["session"]["clients"][0]["tileCount"], 0);
+    assert_eq!(removed["session"]["players"][0]["tileCount"], 0);
 
-    let (status, state) = client_state(&app, &session_id, ada).await;
+    let (status, state) = player_state(&app, &session_id, ada).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(state["round"], Value::Null);
     assert_eq!(state["players"][0]["tileCount"], 0);
 }
 
 #[tokio::test]
-async fn client_state_rejects_unknown_sessions_and_players() {
+async fn player_state_rejects_unknown_sessions_and_players() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap();
     let ada = register_player(&app, session_id, "Ada").await;
 
-    let (status, json) = client_state(&app, &Uuid::new_v4().to_string(), ada).await;
+    let (status, json) = player_state(&app, &Uuid::new_v4().to_string(), ada).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["code"], "sessionEnded");
 
-    let (status, json) = client_state(&app, session_id, Uuid::new_v4()).await;
+    let (status, json) = player_state(&app, session_id, Uuid::new_v4()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(json["code"], "clientRemoved");
+    assert_eq!(json["code"], "playerRemoved");
 }
 
 #[tokio::test]
@@ -991,7 +1040,7 @@ async fn removing_the_current_player_hands_the_turn_to_another_player() {
     let (status, removed_session) = request_json(
         &app,
         Method::DELETE,
-        &format!("/api/admin/session/clients/{removed}"),
+        &format!("/api/admin/session/players/{removed}"),
         None,
     )
     .await;
@@ -1008,12 +1057,12 @@ async fn removing_the_current_player_hands_the_turn_to_another_player() {
             .any(|player| player.to_string() == new_current)
     );
 
-    let (status, state) = client_state(&app, &session_id, removed).await;
+    let (status, state) = player_state(&app, &session_id, removed).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(state["code"], "clientRemoved");
+    assert_eq!(state["code"], "playerRemoved");
 
     for player in players.iter().filter(|player| **player != removed) {
-        let (status, state) = client_state(&app, &session_id, *player).await;
+        let (status, state) = player_state(&app, &session_id, *player).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(state["round"]["currentPlayerId"], new_current);
         assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
@@ -1037,7 +1086,7 @@ async fn current_player_can_move_a_tile_to_the_table_and_back() {
         .find(|player| player.to_string() == current_id)
         .unwrap();
 
-    let (status, state) = client_state(&app, &session_id, current).await;
+    let (status, state) = player_state(&app, &session_id, current).await;
     assert_eq!(status, StatusCode::OK);
     let rack = state["round"]["rack"].as_array().unwrap();
     let first_tile = rack[0]["id"].as_str().unwrap().to_owned();
@@ -1062,10 +1111,10 @@ async fn current_player_can_move_a_tile_to_the_table_and_back() {
 
     let admin = admin_session(&app).await;
     assert_eq!(admin["session"]["round"]["tableTileCount"], 1);
-    assert_eq!(admin["session"]["clients"][0]["waiting"], false);
+    assert_eq!(admin["session"]["players"][0]["ready"], false);
 
     let other = players.iter().find(|player| **player != current).unwrap();
-    let (status, other_state) = client_state(&app, &session_id, *other).await;
+    let (status, other_state) = player_state(&app, &session_id, *other).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(other_state["round"]["table"][0][0]["id"], first_tile);
 
@@ -1108,7 +1157,7 @@ async fn only_the_current_player_may_move_tiles() {
         .find(|player| player.to_string() != current_id)
         .unwrap();
 
-    let (_status, state) = client_state(&app, &session_id, other).await;
+    let (_status, state) = player_state(&app, &session_id, other).await;
     let rack = state["round"]["rack"].as_array().unwrap();
     let first_tile = rack[0]["id"].as_str().unwrap().to_owned();
     let remaining = rack[1..]
@@ -1145,7 +1194,7 @@ async fn moves_must_partition_the_tiles_of_the_turn() {
         .find(|player| player.to_string() == current_id)
         .unwrap();
 
-    let (_, state) = client_state(&app, &session_id, current).await;
+    let (_, state) = player_state(&app, &session_id, current).await;
     let rack = state["round"]["rack"]
         .as_array()
         .unwrap()
@@ -1209,7 +1258,7 @@ async fn failed_check_restores_the_turn_start_state_and_returns_wrong_tiles() {
         .find(|player| player.to_string() == current_id)
         .unwrap();
 
-    let (_, state) = client_state(&app, &session_id, current).await;
+    let (_, state) = player_state(&app, &session_id, current).await;
     let rack = state["round"]["rack"]
         .as_array()
         .unwrap()
@@ -1326,7 +1375,7 @@ async fn drawing_a_tile_restores_the_turn_and_passes_it() {
         .find(|player| player.to_string() == current_id)
         .unwrap();
 
-    let (_, state) = client_state(&app, &session_id, current).await;
+    let (_, state) = player_state(&app, &session_id, current).await;
     let rack = state["round"]["rack"]
         .as_array()
         .unwrap()
@@ -1390,7 +1439,7 @@ async fn drawing_works_without_playing_and_after_a_failed_check() {
         .unwrap();
 
     // A failed check restores the table and leaves the player on turn.
-    let (_, state) = client_state(&app, &session_id, current).await;
+    let (_, state) = player_state(&app, &session_id, current).await;
     let rack = state["round"]["rack"]
         .as_array()
         .unwrap()
@@ -1469,4 +1518,119 @@ async fn drawing_without_playing_a_tile_is_allowed() {
     );
     assert_eq!(drawn["state"]["round"]["poolTileCount"], 77);
     assert_eq!(drawn["state"]["round"]["isCurrentPlayer"], false);
+}
+
+#[tokio::test]
+async fn every_present_player_must_press_start() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    let grace = register_player(&app, &session_id, "Grace").await;
+
+    let (status, state) = start_player(&app, &session_id, ada).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["startReady"], true);
+    assert_eq!(state["readyCount"], 1);
+    assert_eq!(state["playerCount"], 2);
+    assert_eq!(state["allReady"], false);
+    assert_eq!(state["round"], Value::Null);
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"], Value::Null);
+    assert_eq!(admin["session"]["players"][0]["ready"], true);
+
+    let (status, state) = start_player(&app, &session_id, grace).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["round"]["poolTileCount"], 78);
+    assert_eq!(state["allReady"], false);
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"]["participantCount"], 2);
+    assert_eq!(admin["session"]["players"][0]["ready"], false);
+}
+
+#[tokio::test]
+async fn a_player_can_leave_a_running_round_and_return_tiles() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+        register_player(&app, &session_id, "Linus").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let leaving = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() != current_id)
+        .unwrap();
+
+    let (_, before) = player_state(&app, &session_id, leaving).await;
+    let hand = before["round"]["rack"].as_array().unwrap().len();
+    assert_eq!(hand, 14);
+    let admin = admin_session(&app).await;
+    let pool_before = admin["session"]["round"]["poolTileCount"].as_u64().unwrap();
+
+    let (status, _) = leave_player(&app, &session_id, leaving).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"]["participantCount"], 2);
+    assert_eq!(
+        admin["session"]["round"]["poolTileCount"].as_u64().unwrap(),
+        pool_before + hand as u64
+    );
+    let (status, state) = player_state(&app, &session_id, leaving).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(state["code"], "playerRemoved");
+}
+
+#[tokio::test]
+async fn leaving_an_unready_player_can_start_the_lobby() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    let grace = register_player(&app, &session_id, "Grace").await;
+    let linus = register_player(&app, &session_id, "Linus").await;
+
+    assert_eq!(start_player(&app, &session_id, ada).await.0, StatusCode::OK);
+    assert_eq!(
+        start_player(&app, &session_id, grace).await.0,
+        StatusCode::OK
+    );
+    let (status, _) = leave_player(&app, &session_id, linus).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let admin = admin_session(&app).await;
+    assert_eq!(admin["session"]["round"]["participantCount"], 2);
+    assert_eq!(admin["session"]["players"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_mid_round_player_gets_pool_tiles_and_a_zero_score() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    register_player(&app, &session_id, "Ada").await;
+    register_player(&app, &session_id, "Grace").await;
+    start_round(&app).await;
+
+    let linus = register_player(&app, &session_id, "Linus").await;
+    let (status, state) = player_state(&app, &session_id, linus).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["round"]["rack"].as_array().unwrap().len(), 14);
+    assert_eq!(state["round"]["poolTileCount"], 64);
+    assert_eq!(state["player"]["score"], 0);
+    let linus_view = state["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Linus")
+        .unwrap();
+    assert_eq!(linus_view["score"], 0);
+    assert_eq!(linus_view["tileCount"], 14);
 }

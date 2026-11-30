@@ -20,7 +20,7 @@ When the server is started it services the code of a Single Page Application and
 for client requests. All communication between the server and the clients will be via
 HTTPS.
 
-### Client
+### Player and admin GUIs (client)
 
 The client uses the REST interface to access the server. It is implemented in
 HTML+JavaScript. It works with desktop browsers and mobile browsers. This explicitly
@@ -89,17 +89,17 @@ a Joker left on a rack counts as 30 points.
   (`ADMIN_PASSWORD`, with a built-in default). Login creates a server-side session and
   sets an `HttpOnly`, `SameSite=Strict` cookie that is marked `Secure` when served over
   HTTPS. Admin sessions expire after eight hours or when the server restarts.
-  Repeated failed logins are rate-limited. The admin console and login use the client's
+  Repeated failed logins are rate-limited. The admin console and login use the player's
   blue and red palette at the console's existing muted saturation.
 - "Start new session" button, a QR code for the session, and a registration link of the
-  shape `[server]/client/register?session=[sessionid]` (also shown as text).
-- Player registration page at `/client/register`: the player enters a name; the client
+  shape `[server]/player/register?session=[sessionid]` (also shown as text).
+- Player registration page at `/player/register`: the player enters a name; the player GUI
   generates a UUID and sends name, UUID, and session id to the server. The server stores
   the name, UUID, and score in RAM and returns a greeting.
 - Admin roster listing every registered player with name, UUID, and score; the roster
   refreshes automatically. The administrator can remove a player after a confirmation
   dialog, which revokes their access and removes their roster entry and score. The
-  registration page polls its client state and shows an explanatory notice when the
+  registration page polls its player state and shows an explanatory notice when the
   session ends or the player is removed.
 - English and German user interfaces with an EN/DE switch in the upper right corner.
   The choice is remembered between visits. New GUI text must be added to both language
@@ -107,23 +107,36 @@ a Joker left on a rack counts as 30 points.
 
 ### Step two — start of a round and game screen (done)
 
-- A round has **2–4 players**. Before a round starts, registration is capped at four
-  players; the fifth registration is rejected. After a round starts, further players may
-  register but **wait for the next round**: they receive no tiles and see a waiting
-  screen.
+- A round has **2–4 players**. Registration is capped at four players at all times; the
+  fifth registration is rejected. Players may join or leave at any time while a seat is
+  free. A player who joins during a round receives up to **14 tiles from the current
+  pool**, starts at score **0**, and participates in the remaining turns. No player waits
+  for the next round.
+- Every present player must press **Start session** on their welcome page. The round
+  starts automatically only when every present player has pressed it and there are at
+  least two players. Players can leave during the lobby; if the remaining players have
+  all pressed Start, the round starts. The admin cannot start the round on their own.
 - Before the first round, the server shuffles **all participating players** into a
   turn order and keeps it for the session. The first round starts with the first player
   in that order, and every turn follows the same order. For later rounds the starting
-  player advances to the next position in the kept order. Late registrants are appended
-  to the order; removed players are removed from it. The server shuffles the complete
-  106-tile set, deals **14 random tiles** to every player, and keeps the remaining tiles
-  in the pool.
-- The client game screen stacks all registered players' avatars directly on top of each
-  other at the lower left, with a small vertical gap and the client's own player at the
+  player advances to the next position in the kept order. Players who join later are
+  appended to the order; players who leave are removed from it. The server shuffles the
+  complete 106-tile set, deals **14 random tiles** to every player, and keeps the
+  remaining tiles in the pool.
+- Leaving during a round returns that player's rack tiles to the pool and removes them
+  from the roster, scores, participant list, and turn order. Table tiles already played
+  stay on the table. If the current player leaves, the next player in the turn order
+  takes over. If fewer than two players remain, the round is canceled.
+- A session expires after **four hours without a player or admin API call**. Player and
+  admin API calls count as activity. The next API call after the timeout clears the
+  session; the normal session-ended UI is shown. Browser asset requests and Fly health
+  checks do not count.
+- The player game screen stacks all registered players' avatars directly on top of each
+  other at the lower left, with a small vertical gap and the player's own avatar at the
   bottom. Each player sees only their own rack; other players expose only their name,
   score, and tile count. The player whose turn it is has a clock in the centre of their
   avatar. There are no time limits, so the clock counts seconds upward.
-- The sort buttons sit at the bottom between the client's own avatar and the rack. The
+- The sort buttons sit at the bottom between the player's own avatar and the rack. The
   rack itself is a compact black two-row tray to the right of the sort buttons and left
   of the check control. Tiles stack compactly from the upper left; the upper row is
   filled completely (seven columns normally) before continuing at the lower left, so the
@@ -134,7 +147,7 @@ a Joker left on a rack counts as 30 points.
   the rack.
 - The green check button appears to the right of the rack when it is that player's turn.
 
-### Step three — moving, snapping, and checking (this step)
+### Step three — moving, snapping, and checking (done)
 
 - A player can drag a single tile from the rack to the table, between table tiles, or
   back to their rack. Table tiles form horizontal sets. Dropping on or just beside a
@@ -176,15 +189,30 @@ a Joker left on a rack counts as 30 points.
   counts 30. The result is shown as a round-summary popup above the rack (inside the
   table column), so player cards, rack, sort buttons, pool, draw, and check controls are
   not covered. Player cards display the updated scores.
-- Deliberately not implemented yet: time limits and the admin flow for starting
-  subsequent rounds. The random turn order and next-round starter position are already
-  retained for when that flow is added.
+- Deliberately not implemented yet: time limits and the flow for starting subsequent
+  rounds. Players now start the first round collectively. The random turn order and next-round starter position are already retained for when that flow is added.
 
-## Client interface — target behaviour
+### Step four — session lifetime and dynamic participation (done)
 
-The following describes the finished client interface so later steps stay consistent.
+- A session expires after four hours without an admin or player API call. Session
+  activity is refreshed by the APIs; static assets and the `/admin` health check do not
+  count.
+- Every present player sees **Start session** on their welcome page. Readiness is
+  recorded server-side; the round starts automatically when all present players are
+  ready. The admin console shows who is ready and cannot start the round itself.
+- Players can join or leave while a seat is free. A mid-round joiner draws up to 14
+  tiles from the current pool and starts at score 0. A leaving player's rack tiles return
+  to the pool; table tiles and the player's scores/registration are handled as described
+  above.
+- The player GUI has **Leave session** on both the welcome page and the game screen.
+- The public API and UI use **player** terminology. **Client** is reserved for the
+  technical SPA/client-server sense, including the player and admin GUIs together.
 
-- All registered players are shown on the left, with the client's own player at the
+## Player interface — target behaviour
+
+The following describes the finished player interface so later steps stay consistent.
+
+- All registered players are shown on the left, with the player's own avatar at the
   bottom.
 - The remaining tiles of the current player are in a compact black two-row rack at the
   bottom, between the sort buttons and the check control. The **789** (runs by colour)
@@ -216,11 +244,17 @@ The following describes the finished client interface so later steps stay consis
 - The server embeds the SPA assets in the binary; there is no separate static file
   server and no database.
 - Only one session exists at a time. `POST /api/admin/session` replaces it.
-- `POST /api/admin/session/round` deals the tiles and starts round one;
-  `GET /api/client/state` returns a client's private game view.
-- `POST /api/client/move` replaces the table and current player's rack with a new
-  partition of the turn's tiles; `POST /api/client/check` validates, restores, and/or
-  passes the turn; `POST /api/client/draw` restores, draws one pool tile, and passes the
+- Every present player calls `POST /api/player/start`. The last required call deals the
+  tiles and starts round one automatically; there is no admin Start-round endpoint.
+  `GET /api/player/state` returns a player's private game view.
+- `POST /api/player/leave` removes the player and returns their rack tiles to the pool.
+  A player who joins mid-round calls the normal registration endpoint and draws from the
+  current pool.
+- All player/admin API calls refresh the four-hour idle timer. The session is cleared
+  lazily on the first API call after the timeout.
+- `POST /api/player/move` replaces the table and current player's rack with a new
+  partition of the turn's tiles; `POST /api/player/check` validates, restores, and/or
+  passes the turn; `POST /api/player/draw` restores, draws one pool tile, and passes the
   turn.
 - Session data is deleted when a new session is started or when the server restarts.
 - All administrative API routes (except login and the auth-status check) require a
@@ -231,8 +265,8 @@ The following describes the finished client interface so later steps stay consis
   must work with touch, and controls must have comfortable touch targets.
 - Player registration is **tab-scoped** (`sessionStorage`) so several players can be
   tested in one browser instance. Each new tab using the invite link becomes a separate
-  client. The language choice remains in `localStorage`; the rack order is stored per
-  session and client. The first tab that opens an older `localStorage` registration
+  player. The language choice remains in `localStorage`; the rack order is stored per
+  session and player. The first tab that opens an older `localStorage` registration
   claims it and moves it into that tab. Duplicating a registered tab copies its
   session and therefore represents the same player, so use a fresh tab per player.
 

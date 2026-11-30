@@ -6,12 +6,15 @@ moving, meld validation, turn passing, drawing, and round-end scoring are implem
 Starting subsequent rounds comes later.
 
 The host opens `/admin`, starts a session, and shares a QR code. Players scan it, enter
-their name, and appear on the host's roster. Once two to four players are registered,
-the host starts the round: every player receives 14 hidden tiles and a random player
-takes the first turn. Players then see the dark game table with the roster on the left,
-their own rack at the bottom, a running turn clock, and the sort controls. There is
-exactly one session at a time; starting a new session deletes the previous one and all
-of its players. The complete interface is available in English and German.
+their name, and appear on the host's roster. Once two to four players are present, every
+player presses **Start session**; when all present players have pressed it, every player
+receives 14 hidden tiles and a random player takes the first turn. Players then see the
+dark game table with the roster on the left, their own rack at the bottom, a running turn
+clock, and the sort controls. Players can join during a round and draw their tiles from
+the current pool, and can leave at any time; a leaving player's rack tiles return to the
+pool. There is exactly one session at a time; starting a new session deletes the previous
+one and all of its players. A session expires after four hours without a player or admin
+API call. The complete interface is available in English and German.
 
 The server is written in Rust with [Axum](https://github.com/tokio-rs/axum). The client
 is a vanilla HTML/JavaScript single-page app served by the same process. No database,
@@ -47,22 +50,24 @@ binary.
    already running, the console asks for confirmation because starting a new one deletes
    the previous session.
 2. The session UUID is created in memory. The console shows the session's QR code and a
-   link of the form `https://[server]/client/register?session=[session-id]`.
-3. A player opens the link, enters their name, and the client generates a UUID for the
-   device. The server stores the name, UUID, and score for that session and returns a
-   greeting and registration confirmation.
-4. The admin roster refreshes automatically and shows every registered player. The host
-   can remove a player after a confirmation dialog; removal deletes the player's roster
-   entry, score, and access. The player has to scan the current QR code to rejoin.
-5. Once two to four players are registered, the host presses **Start round**. The server
-   shuffles all participating players into a turn order and keeps it for the session.
-   The first round starts with the first player in that order, and turns follow the same
-   order; the next round's starter advances to the next position. Late registrants are
-   appended and removed players are dropped. The server also shuffles the complete
-   106-tile set (104 numbered tiles and 2 Jokers), deals 14 tiles to each player, and
-   keeps the rest in the pool.
-6. Each player moves to `/client/game`, where all player avatars are stacked directly on
-   top of each other at the lower left, with the client's own player at the bottom. The
+   link of the form `https://[server]/player/register?session=[session-id]`.
+3. A player opens the link, enters their name, and the player GUI generates a UUID for
+   the device. The server stores the name, UUID, and score for that session and returns a
+   greeting and registration confirmation. Every new player starts with a score of 0.
+4. The admin roster refreshes automatically and shows every registered player and
+   whether that player is ready. The host can remove a player after a confirmation
+   dialog; removal deletes the player's roster entry, score, and access. The player has
+   to scan the current QR code to rejoin.
+5. Once two to four players are present, each player presses **Start session** on their
+   welcome page. The round starts automatically only after every present player has
+   pressed it. If a player leaves before the start, the remaining players can start once
+   all of them are ready. The server shuffles all participating players into a turn order
+   and keeps it for the session. The first round starts with the first player in that
+   order, and turns follow the same order; the next round's starter advances to the next
+   position. The server also shuffles the complete 106-tile set (104 numbered tiles and
+   2 Jokers), deals 14 tiles to each player, and keeps the rest in the pool.
+6. Each player moves to `/player/game`, where all player avatars are stacked directly on
+   top of each other at the lower left, with the player's own avatar at the bottom. The
    current turn is marked by a clock counting seconds upward in the centre of that
    player's avatar; there is no time limit. The sort buttons sit between the player's own
    avatar and the rack. The 14 tiles sit in a compact black two-row rack to the right of
@@ -93,22 +98,27 @@ binary.
     popup above the rack shows the winner and final scores without covering the player
     cards, rack, sort buttons, pool, draw, or check controls. Player cards also show the
     scores.
-11. Players registering after the deal do not join the current round; they see a waiting
-    screen and will be included in the next round. Before a round starts, registration is
-    capped at four players.
-12. Session data is held only in RAM. Restarting the server clears the session. Starting
-    a new session also deletes the previous session and every registration belonging to
-    it, so old QR codes and links stop working.
+11. Registration is capped at four players at all times. A player can join during a
+    running round while a seat is free; the server deals that player up to 14 tiles from
+    the current pool, starts them at score 0, and includes them in the remaining turns.
+    Players can leave at any time from their welcome page or the game screen. Leaving
+    returns the player's rack tiles to the pool, removes their roster entry and score, and
+    passes the turn on if they were the current player.
+12. Session data is held only in RAM. Restarting the server clears the session. A session
+    with no player or admin API activity for four hours expires; the next API call clears
+    it and the player or admin sees the normal session-ended state. Starting a new session
+    also deletes the previous session and every registration belonging to it, so old QR
+    codes and links stop working.
 
 ## Local multi-player testing
 
-Player registration is stored per browser **tab**, so several clients can run in one
+Player registration is stored per browser **tab**, so several players can run in one
 Chrome instance without overwriting each other. Open `/admin` in one tab, start a
 session, and open the registration link in a *fresh* tab for each player. Every tab
-generates its own client UUID and keeps its registration across reloads in that tab.
+generates its own player UUID and keeps its registration across reloads in that tab.
 
 The language choice is shared across the browser profile. Rack order is stored per
-session and client, so sorting one player's rack never affects another player's. Use
+session and player, so sorting one player's rack never affects another player's. Use
 "Open link in new tab" rather than duplicating an already registered tab: Chrome copies
 a duplicated tab's session storage, which would make it the same player.
 
@@ -117,7 +127,7 @@ check in again. The admin can remove the abandoned roster entry.
 
 ## Languages
 
-The interface is fully available in English and German. Admin and client pages show an
+The interface is fully available in English and German. Admin and player pages show an
 **EN/DE** switch in the upper right corner; the selected language is stored in
 `localStorage` and survives reloads. On a first visit the app follows the browser
 language (`de*` → German, otherwise English).
@@ -150,7 +160,7 @@ creates a server-side admin session and sets a `romme_admin` cookie with `HttpOn
 expire after eight hours or when the server restarts.
 
 Set `ADMIN_PASSWORD` to override the built-in fixed password, especially for a public
-deployment. Five failed attempts from the same forwarded client IP within fifteen
+deployment. Five failed attempts from the same forwarded IP within fifteen
 minutes are rejected with HTTP `429` until the window expires. The login screen and its
 errors are available in English and German.
 
@@ -172,41 +182,41 @@ to an untrusted network.
 | ------ | ---- | ----------- |
 | `POST` | `/api/admin/login` | Exchange the administrator password for an admin session cookie. |
 | `GET` | `/api/admin/auth` | Report whether the current request has a valid admin session. |
-| `GET` | `/api/admin/session` | The active session with its creation timestamp and clients, or `null`. Requires admin auth. |
+| `GET` | `/api/admin/session` | The active session with its creation timestamp and players, or `null`. Requires admin auth. |
 | `POST` | `/api/admin/session` | Start a new session, deleting the previous one. Requires admin auth. |
-| `POST` | `/api/admin/session/round` | Deal 14 tiles, shuffle the participating players into the session turn order, and start round one. Requires admin auth. |
 | `GET` | `/api/admin/session/qr.svg` | SVG QR code for the active session's registration URL. Requires admin auth. |
-| `DELETE` | `/api/admin/session/clients/<uuid>` | Remove a client from the active session. Requires admin auth. |
-| `GET` | `/api/register/session/<uuid>` | Validate that a registration session is still active. Pass `?clientId=<uuid>` to also verify that the device is still registered. |
-| `POST` | `/api/register` | Register a client with `{ "sessionId", "clientId", "name" }`. |
-| `GET` | `/api/client/state?sessionId=<uuid>&clientId=<uuid>` | Game state for one client: roster, turn clock, pool count, table, and that client's private rack. |
-| `POST` | `/api/client/move` | Replace the table and current player's rack with a new partition of the turn's tiles. |
-| `POST` | `/api/client/check` | Validate the table and initial meld; restore the turn-start state on failure or pass the turn on success. |
-| `POST` | `/api/client/draw` | Restore the turn-start state, draw one pool tile into the current player's rack, and pass the turn. |
+| `DELETE` | `/api/admin/session/players/<uuid>` | Remove a player from the active session. Requires admin auth. |
+| `GET` | `/api/player/register/session/<uuid>` | Validate that a registration session is still active. Pass `?playerId=<uuid>` to also verify that the player is still registered. |
+| `POST` | `/api/player/register` | Register a player with `{ "sessionId", "playerId", "name" }`. |
+| `POST` | `/api/player/start` | Record a player's Start-session vote; starts the round automatically when every present player has voted. |
+| `POST` | `/api/player/leave` | Remove a player from the session and return their rack tiles to the pool. |
+| `GET` | `/api/player/state?sessionId=<uuid>&playerId=<uuid>` | Game state for one player: roster, turn clock, pool count, table, readiness, and that player's private rack. |
+| `POST` | `/api/player/move` | Replace the table and current player's rack with a new partition of the turn's tiles. |
+| `POST` | `/api/player/check` | Validate the table and initial meld; restore the turn-start state on failure or pass the turn on success. |
+| `POST` | `/api/player/draw` | Restore the turn-start state, draw one pool tile into the current player's rack, and pass the turn. |
 
-`POST /api/register` returns `201 Created` with the stored client's name, UUID, score,
-greeting, and confirmation message. Sessions carry a `createdAt` timestamp. Starting a
+`POST /api/player/register` returns `201 Created` with the stored player's name, UUID,
+score, greeting, and confirmation message. Sessions carry a `createdAt` timestamp. Starting a
 new session returns `terminatedSessionId` for the previous session, if there was one.
 Stale sessions return `409 Conflict`; invalid payloads return `400 Bad Request`; missing
 or expired admin authentication returns `401 Unauthorized`. A registration check for a
 session that has ended returns `404` with code `sessionEnded`; a check for a removed
-device returns `404` with code `clientRemoved`. Before a round starts, a fifth
-registration returns `409` with code `sessionFull`; after the deal, additional players
-may register and wait.
+player returns `404` with code `playerRemoved`. A fifth registration returns `409` with
+code `sessionFull`, before or during a round. A player who joins during a round is dealt
+from the current pool and starts at score 0.
 
-`GET /api/client/state` is the game view for one device. It returns every player's name,
-score, tile count, and whether they are waiting, but only the requesting client's own
-rack. The round carries the current player, the turn start time and elapsed seconds,
+`GET /api/player/state` is the game view for one player. It returns every player's name,
+score, tile count, and readiness, but only the requesting player's own rack. The round carries the current player, the turn start time and elapsed seconds,
 the pool size, the table sets, the tiles that can be taken back this turn, and whether
 the first 30-point meld is still required.
 
-`POST /api/client/move` accepts the full desired table (as an array of tile-ID arrays)
+`POST /api/player/move` accepts the full desired table (as an array of tile-ID arrays)
 and rack. The server verifies that the request is a partition of the turn's tiles, that
 only tiles from this turn's starting rack are returned to the rack, and that the caller
 is the current player. An invalid table row is automatically split at valid set
-boundaries when every resulting part has at least three tiles. `POST /api/client/check` validates all sets, including Jokers,
+boundaries when every resulting part has at least three tiles. `POST /api/player/check` validates all sets, including Jokers,
 and the initial 30-point meld. Invalid turns are restored and the response identifies
-the tiles to highlight; valid turns advance to the next player. `POST /api/client/draw`
+the tiles to highlight; valid turns advance to the next player. `POST /api/player/draw`
 restores the turn-start table and rack, appends one tile from the pool to the current
 player's rack, and advances the turn; an empty pool returns `409` with code
 `poolEmpty`. A valid check by a player with an empty rack ends the round and applies
@@ -227,13 +237,15 @@ The integration tests exercise administrator authentication (including cookie
 attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
-player, late joiners, turn data, moves and turn partitions, invalid-check restoration,
+player, mid-round joiners, turn data, moves and turn partitions, invalid-check restoration,
 meld and Joker validation (including 12-13-Joker runs and mixed colours), randomized
 turn order and next-round starter rotation, automatic splitting of runs at valid
 boundaries, turn passing, no-play checks that draw from the pool, drawing (including
 without a move, after a failed check, and from an empty pool), round-end scoring
-including Joker values, removal during a round, round cancellation, QR
-generation, and SPA asset delivery including the English/German translation catalog.
+including Joker values, all-present Start-session readiness, mid-round joining from the
+pool, leaving a running round and returning rack tiles, the four-hour idle timeout,
+removal during a round, round cancellation, QR generation, and SPA asset delivery
+including the English/German translation catalog.
 
 ## Project layout
 
@@ -244,7 +256,7 @@ fly.toml             Fly.io app configuration (single machine, Frankfurt)
 src/lib.rs           Axum app, in-memory session state, REST handlers, security headers
 src/main.rs          Server bootstrap and graceful shutdown
 web/index.html       SPA shell
-web/app.js           Client-side router, admin console, registration, and game screen
+web/app.js           SPA router, admin console, player registration, and game screen
 web/i18n.js          English and German UI translations
 web/styles.css       Responsive design for desktop and mobile
 tests/api.rs         HTTP integration tests

@@ -143,9 +143,9 @@
     const path = window.location.pathname.replace(/\/+$/, "") || "/";
     if (path === "/admin") {
       mountAdmin();
-    } else if (path === "/client/register") {
+    } else if (path === "/player/register") {
       mountRegister();
-    } else if (path === "/client" || path === "/client/game") {
+    } else if (path === "/player" || path === "/player/game") {
       mountGame();
     } else {
       mountNotFound();
@@ -334,9 +334,9 @@
     });
   }
 
-  function clientStateEndpoint(sessionId, clientId) {
-    const params = new URLSearchParams({ sessionId, clientId });
-    return `/api/client/state?${params}`;
+  function playerStateEndpoint(sessionId, playerId) {
+    const params = new URLSearchParams({ sessionId, playerId });
+    return `/api/player/state?${params}`;
   }
 
   const GAME_COLOR_ORDER = { red: 0, blue: 1, black: 2, orange: 3 };
@@ -404,13 +404,13 @@
     return ordered;
   }
 
-  function rackOrderKey(sessionId, clientId) {
-    return `${RACK_ORDER_KEY}.${sessionId}.${clientId}`;
+  function rackOrderKey(sessionId, playerId) {
+    return `${RACK_ORDER_KEY}.${sessionId}.${playerId}`;
   }
 
-  function loadRackOrder(sessionId, clientId) {
+  function loadRackOrder(sessionId, playerId) {
     try {
-      const raw = window.localStorage.getItem(rackOrderKey(sessionId, clientId));
+      const raw = window.localStorage.getItem(rackOrderKey(sessionId, playerId));
       const parsed = raw ? JSON.parse(raw) : null;
       return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [];
     } catch {
@@ -418,10 +418,10 @@
     }
   }
 
-  function saveRackOrder(sessionId, clientId, rack) {
+  function saveRackOrder(sessionId, playerId, rack) {
     try {
       window.localStorage.setItem(
-        rackOrderKey(sessionId, clientId),
+        rackOrderKey(sessionId, playerId),
         JSON.stringify(rack.map((tile) => tile.id)),
       );
     } catch {
@@ -479,7 +479,7 @@
 
         <footer class="join-footer">
           <span>Romme</span>
-          <span>${t("client.memoryOnly")}</span>
+          <span>${t("player.memoryOnly")}</span>
         </footer>
       </div>
     `;
@@ -743,11 +743,6 @@
                   <p class="round-panel-title" id="round-title"></p>
                   <p class="round-panel-detail" id="round-detail"></p>
                 </div>
-                <button class="btn btn-primary round-start-button" id="start-round" type="button">
-                  <span class="btn-plus" id="start-round-icon">${ICONS.plus}</span>
-                  <span class="btn-spinner" id="start-round-spinner" aria-hidden="true" hidden></span>
-                  <span id="start-round-label">${t("admin.startRound")}</span>
-                </button>
               </div>
 
               <div class="table-shell">
@@ -755,7 +750,7 @@
                   <thead>
                     <tr>
                       <th scope="col">${t("common.player")}</th>
-                      <th scope="col">${t("common.clientUuid")}</th>
+                      <th scope="col">${t("common.playerUuid")}</th>
                       <th scope="col" class="score-heading">${t("common.score")}</th>
                       <th scope="col" class="remove-heading">${t("admin.removeHeading")}</th>
                     </tr>
@@ -853,10 +848,6 @@
       roundKicker: document.getElementById("round-kicker"),
       roundTitle: document.getElementById("round-title"),
       roundDetail: document.getElementById("round-detail"),
-      startRoundButton: document.getElementById("start-round"),
-      startRoundIcon: document.getElementById("start-round-icon"),
-      startRoundSpinner: document.getElementById("start-round-spinner"),
-      startRoundLabel: document.getElementById("start-round-label"),
       playersTable: document.getElementById("players-table"),
       playersBody: document.getElementById("players-body"),
       playersEmpty: document.getElementById("players-empty"),
@@ -888,7 +879,7 @@
       timer: null,
       seq: 0,
       finishing: false,
-      clientsSignature: null,
+      playersSignature: null,
       lastUpdated: initialSession ? new Date() : null,
       copyTimer: null,
     };
@@ -948,67 +939,71 @@
       }
     }
 
-    function renderPlayers(clients, round) {
+    function renderPlayers(players, round) {
       const signature = JSON.stringify({
-        clients: clients.map((client) => ({
-          uuid: client.uuid,
-          name: client.name,
-          score: client.score,
-          tileCount: client.tileCount,
-          waiting: client.waiting,
+        players: players.map((player) => ({
+          uuid: player.uuid,
+          name: player.name,
+          score: player.score,
+          tileCount: player.tileCount,
+          ready: player.ready,
         })),
         hasRound: Boolean(round),
         removing: state.removing,
         startingRound: state.startingRound,
       });
-      if (signature === state.clientsSignature) return;
-      state.clientsSignature = signature;
+      if (signature === state.playersSignature) return;
+      state.playersSignature = signature;
 
-      refs.playerCount.textContent = String(clients.length);
-      refs.playersTable.hidden = clients.length === 0;
-      refs.playersEmpty.hidden = clients.length > 0;
+      refs.playerCount.textContent = String(players.length);
+      refs.playersTable.hidden = players.length === 0;
+      refs.playersEmpty.hidden = players.length > 0;
 
-      const rows = clients.map((client, index) => {
+      const rows = players.map((player, index) => {
         const row = document.createElement("tr");
 
         const playerCell = document.createElement("td");
         playerCell.className = "col-player";
-        const player = document.createElement("div");
-        player.className = "player-cell";
+        const playerElement = document.createElement("div");
+        playerElement.className = "player-cell";
 
         const avatar = document.createElement("span");
         avatar.className = `avatar tone-${index % 5}`;
         avatar.setAttribute("aria-hidden", "true");
-        avatar.textContent = titleCaseInitials(client.name);
+        avatar.textContent = titleCaseInitials(player.name);
 
         const identity = document.createElement("span");
         identity.className = "player-identity";
 
         const name = document.createElement("span");
         name.className = "player-name";
-        name.textContent = client.name;
-        name.title = client.name;
+        name.textContent = player.name;
+        name.title = player.name;
         identity.appendChild(name);
 
+        const tileInfo = document.createElement("span");
+        tileInfo.className = "player-tile-count";
         if (round) {
-          const tiles = document.createElement("span");
-          tiles.className = "player-tile-count";
-          tiles.textContent = client.waiting
-            ? t("admin.tilesWaiting")
-            : t("admin.tilesCount", { count: client.tileCount });
-          identity.appendChild(tiles);
+          tileInfo.textContent = t("admin.tilesCount", {
+            count: player.tileCount,
+          });
+        } else {
+          tileInfo.textContent = player.ready
+            ? t("admin.playerReady")
+            : t("admin.playerWaiting");
         }
+        identity.appendChild(tileInfo);
 
-        player.append(avatar, identity);
-        playerCell.appendChild(player);
+        playerElement.append(avatar, identity);
+        playerCell.appendChild(playerElement);
 
         const uuidCell = document.createElement("td");
         uuidCell.className = "col-uuid";
         uuidCell.dataset.label = "UUID";
         const uuid = document.createElement("code");
         uuid.className = "uuid";
-        uuid.textContent = client.uuid;
-        uuid.title = client.uuid;
+        uuid.textContent = player.uuid;
+        uuid.title = player.uuid;
         uuidCell.appendChild(uuid);
 
         const scoreCell = document.createElement("td");
@@ -1016,7 +1011,7 @@
         scoreCell.dataset.label = t("common.score");
         const score = document.createElement("span");
         score.className = "score-pill";
-        score.textContent = String(client.score);
+        score.textContent = String(player.score);
         scoreCell.appendChild(score);
 
         const removeCell = document.createElement("td");
@@ -1028,16 +1023,16 @@
         removeButton.disabled = state.removing || state.startingRound || state.starting;
         removeButton.setAttribute(
           "aria-label",
-          t("admin.removeClientAria", { name: client.name }),
+          t("admin.removePlayerAria", { name: player.name }),
         );
-        removeButton.title = t("admin.removeClientAria", { name: client.name });
+        removeButton.title = t("admin.removePlayerAria", { name: player.name });
         const removeIcon = document.createElement("span");
         removeIcon.className = "remove-action-icon";
         removeIcon.innerHTML = ICONS.trash;
         const removeLabel = document.createElement("span");
         removeLabel.textContent = t("admin.remove");
         removeButton.append(removeIcon, removeLabel);
-        removeButton.addEventListener("click", () => openRemoveDialog(client));
+        removeButton.addEventListener("click", () => openRemoveDialog(player));
         removeCell.appendChild(removeButton);
 
         row.append(playerCell, uuidCell, scoreCell, removeCell);
@@ -1059,8 +1054,7 @@
 
       if (round) {
         refs.roundPanel.classList.add("is-active");
-        refs.startRoundButton.hidden = true;
-        if (round.finished) {
+          if (round.finished) {
           refs.roundKicker.textContent = t("admin.roundFinishedKicker");
           refs.roundTitle.textContent = t("admin.roundWinnerTitle", {
             name: round.winnerName ?? round.currentPlayerName,
@@ -1086,33 +1080,19 @@
       }
 
       refs.roundPanel.classList.remove("is-active");
-      refs.startRoundButton.hidden = false;
-      refs.startRoundButton.disabled =
-        state.startingRound ||
-        state.starting ||
-        session.clients.length < 2 ||
-        session.clients.length > 4;
-      refs.startRoundButton.setAttribute("aria-busy", state.startingRound ? "true" : "false");
-      refs.startRoundButton.classList.toggle("is-loading", state.startingRound);
-      refs.startRoundIcon.hidden = state.startingRound;
-      refs.startRoundSpinner.hidden = !state.startingRound;
-      refs.startRoundLabel.textContent = state.startingRound
-        ? t("admin.dealing")
-        : t("admin.startRound");
 
       refs.roundKicker.textContent = t("admin.roundKicker");
-      if (session.clients.length < 2) {
+      const ready = session.players.filter((player) => player.ready).length;
+      if (session.players.length < 2) {
         refs.roundTitle.textContent = t("admin.roundWaiting");
         refs.roundDetail.textContent = t("admin.roundNeedPlayers", {
-          count: session.clients.length,
+          count: session.players.length,
         });
-      } else if (session.clients.length > 4) {
-        refs.roundTitle.textContent = t("admin.roundTooMany");
-        refs.roundDetail.textContent = t("admin.roundTooManyCopy");
       } else {
-        refs.roundTitle.textContent = t("admin.roundReady");
-        refs.roundDetail.textContent = t("admin.roundReadyCopy", {
-          count: session.clients.length,
+        refs.roundTitle.textContent = t("admin.waitingForStartTitle");
+        refs.roundDetail.textContent = t("admin.waitingForStartDetail", {
+          ready,
+          count: session.players.length,
         });
       }
     }
@@ -1164,7 +1144,7 @@
         refs.playersEmptyTitle.textContent = t("admin.playersEmptySessionTitle");
         refs.playersEmptyCopy.textContent = t("admin.playersEmptySessionCopy");
 
-        renderPlayers(session.clients, session.round);
+        renderPlayers(session.players, session.round);
       } else {
         refs.sessionStrip.hidden = true;
         refs.sessionId.textContent = "";
@@ -1263,13 +1243,13 @@
       }
     }
 
-    function openRemoveDialog(client) {
-      state.pendingRemoval = { id: client.uuid, name: client.name };
+    function openRemoveDialog(player) {
+      state.pendingRemoval = { id: player.uuid, name: player.name };
       refs.removeDialogTitle.textContent = t("admin.removeDialogTitle", {
-        name: client.name,
+        name: player.name,
       });
       refs.removeDialogCopy.textContent = t("admin.removeDialogCopy", {
-        name: client.name,
+        name: player.name,
       });
       refs.removeDialogError.hidden = true;
       refs.removeDialogError.textContent = "";
@@ -1281,14 +1261,14 @@
         if (!refs.removeDialog.open) {
           refs.removeDialog.showModal();
         }
-      } else if (window.confirm(t("admin.removeDialogTitle", { name: client.name }))) {
-        confirmRemoveClient();
+      } else if (window.confirm(t("admin.removeDialogTitle", { name: player.name }))) {
+        confirmRemovePlayer();
       } else {
         state.pendingRemoval = null;
       }
     }
 
-    async function confirmRemoveClient() {
+    async function confirmRemovePlayer() {
       if (state.removing || !state.pendingRemoval || !state.session) return;
 
       const removed = state.pendingRemoval;
@@ -1300,7 +1280,7 @@
       refs.removeDialogError.hidden = true;
 
       try {
-        const data = await requestJson(`/api/admin/session/clients/${removed.id}`, {
+        const data = await requestJson(`/api/admin/session/players/${removed.id}`, {
           method: "DELETE",
         });
         if (state.finishing) return;
@@ -1359,7 +1339,7 @@
       state.seq += 1;
       state.syncing = false;
       state.error = null;
-      state.clientsSignature = null;
+      state.playersSignature = null;
       render();
 
       try {
@@ -1392,52 +1372,6 @@
       }
     }
 
-    async function startRound() {
-      if (state.startingRound || state.starting || !state.session || state.session.round) {
-        return;
-      }
-
-      state.startingRound = true;
-      state.error = null;
-      render();
-
-      try {
-        const data = await requestJson("/api/admin/session/round", { method: "POST" });
-        if (state.finishing) return;
-
-        state.seq += 1;
-        applySessionData(data);
-        state.lastUpdated = new Date();
-        state.loading = false;
-        state.error = null;
-        showToast(
-          t("admin.roundStartedToast", {
-            name: data.session.round.currentPlayerName,
-          }),
-          "success",
-        );
-      } catch (error) {
-        if (state.finishing) return;
-        if (error.status === 401) {
-          route();
-          return;
-        }
-
-        const key =
-          error.payload?.code === "playerCount"
-            ? "admin.roundPlayerCount"
-            : error.payload?.code === "roundActive"
-              ? "admin.roundAlreadyStarted"
-              : "admin.startRoundError";
-        showToast(t(key), "error");
-      } finally {
-        if (!state.finishing) {
-          state.startingRound = false;
-          render();
-        }
-      }
-    }
-
     async function copyRegistrationLink() {
       if (!state.session) return;
 
@@ -1454,7 +1388,6 @@
     }
 
     refs.startButton.addEventListener("click", requestStartSession);
-    refs.startRoundButton.addEventListener("click", startRound);
     refs.copyButton.addEventListener("click", copyRegistrationLink);
     refs.syncState.addEventListener("click", () => refresh());
 
@@ -1473,7 +1406,7 @@
       }
     });
     refs.removeDialogCancel.addEventListener("click", closeRemoveDialog);
-    refs.removeDialogConfirm.addEventListener("click", confirmRemoveClient);
+    refs.removeDialogConfirm.addEventListener("click", confirmRemovePlayer);
     refs.removeDialog.addEventListener("click", (event) => {
       if (event.target === refs.removeDialog && !state.removing) {
         closeRemoveDialog();
@@ -1549,7 +1482,7 @@
       if (
         saved &&
         isUuid(saved.sessionId) &&
-        isUuid(saved.clientId) &&
+        isUuid(saved.playerId) &&
         typeof saved.name === "string"
       ) {
         return saved;
@@ -1620,19 +1553,19 @@
         <header class="join-topbar">
           ${brandMarkup("/admin", t("brand.sessionControl"))}
           <div class="join-topbar-actions">
-            <span class="join-top-note"><span class="live-dot" aria-hidden="true"></span> ${t("client.checkIn")}</span>
+            <span class="join-top-note"><span class="live-dot" aria-hidden="true"></span> ${t("player.checkIn")}</span>
             ${languageSwitchMarkup()}
           </div>
         </header>
 
         <main class="join-main" id="main">
           <section class="join-panel card" id="join-panel" aria-live="polite"></section>
-          <p class="join-footnote">${t("client.footnote")}</p>
+          <p class="join-footnote">${t("player.footnote")}</p>
         </main>
 
         <footer class="join-footer">
           <span>Romme</span>
-          <span>${t("client.memoryOnly")}</span>
+          <span>${t("player.memoryOnly")}</span>
         </footer>
       </div>
     `;
@@ -1660,29 +1593,29 @@
     let redirecting = false;
 
     function sessionStatusUrl() {
-      return `/api/register/session/${encodeURIComponent(sessionId)}`;
+      return `/api/player/register/session/${encodeURIComponent(sessionId)}`;
     }
 
-    function clientStateUrl(registration) {
-      return clientStateEndpoint(sessionId, registration.clientId);
+    function playerStateUrl(registration) {
+      return playerStateEndpoint(sessionId, registration.playerId);
     }
 
     function goToGame() {
       if (disposed || redirecting) return;
       redirecting = true;
       stopStatusPolling();
-      window.location.assign(`/client/game?session=${encodeURIComponent(sessionId)}`);
+      window.location.assign(`/player/game?session=${encodeURIComponent(sessionId)}`);
     }
 
     function showRegistrationClosed(error) {
       clearRegistration();
       stopStatusPolling();
 
-      const removed = error?.payload?.code === "clientRemoved";
+      const removed = error?.payload?.code === "playerRemoved";
       renderNotice({
-        kicker: removed ? t("client.removedKicker") : t("client.sessionEndedKicker"),
-        title: removed ? t("client.removedTitle") : t("client.sessionEndedTitle"),
-        description: removed ? t("client.removedCopy") : t("client.sessionEndedCopy"),
+        kicker: removed ? t("player.removedKicker") : t("player.sessionEndedKicker"),
+        title: removed ? t("player.removedTitle") : t("player.sessionEndedTitle"),
+        description: removed ? t("player.removedCopy") : t("player.sessionEndedCopy"),
         icon: removed ? "unplug" : "clock",
         tone: "expired",
       });
@@ -1690,17 +1623,19 @@
 
     function startStatusPolling(registration) {
       stopStatusPolling();
-      if (!registration?.clientId) return;
+      if (!registration?.playerId) return;
 
       statusTimer = window.setInterval(async () => {
         if (disposed || document.hidden || statusRequestInFlight) return;
 
         statusRequestInFlight = true;
         try {
-          const state = await requestJson(clientStateUrl(registration));
+          const state = await requestJson(playerStateUrl(registration));
           if (disposed) return;
           if (state.round) {
             goToGame();
+          } else {
+            updateStartState(state);
           }
         } catch (error) {
           if (disposed) return;
@@ -1713,13 +1648,103 @@
       }, 2000);
     }
 
+    function updateStartState(state) {
+      if (state?.round) {
+        goToGame();
+        return;
+      }
+
+      const button = document.getElementById("start-session-player");
+      const label = document.getElementById("start-session-player-label");
+      const status = document.getElementById("start-session-status");
+      if (!button || !label || !status) return;
+
+      const ready = Boolean(state?.startReady);
+      const readyCount = Number(state?.readyCount ?? 0);
+      const playerCount = Number(state?.playerCount ?? 0);
+
+      button.hidden = false;
+      button.disabled = ready;
+      label.textContent = ready
+        ? t("player.startWaitingButton")
+        : t("player.startSession");
+
+      if (playerCount < 2) {
+        status.textContent = t("player.startNeedsPlayers");
+      } else if (ready) {
+        status.textContent = t("player.startReadyStatus", {
+          count: playerCount,
+        });
+      } else {
+        status.textContent = t("player.startWaitingStatus", {
+          ready: readyCount,
+          count: playerCount,
+        });
+      }
+    }
+
+    async function startLobbySession(registration, button, label) {
+      if (button.disabled) return;
+      button.disabled = true;
+      label.textContent = t("player.startingSession");
+
+      try {
+        const state = await requestJson("/api/player/start", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId: registration.sessionId,
+            playerId: registration.playerId,
+          }),
+        });
+        if (disposed) return;
+        if (state.round) {
+          goToGame();
+          return;
+        }
+        updateStartState(state);
+      } catch (error) {
+        if (disposed) return;
+        if (error.status === 404) {
+          showRegistrationClosed(error);
+          return;
+        }
+        showToast(t("player.startError"), "error");
+        button.disabled = false;
+        label.textContent = t("player.startSession");
+      }
+    }
+
+    async function leaveLobby(registration) {
+      if (!window.confirm(t("player.leaveConfirm"))) return;
+
+      try {
+        await requestJson("/api/player/leave", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId: registration.sessionId,
+            playerId: registration.playerId,
+          }),
+        });
+      } catch (error) {
+        if (error.status !== 404) {
+          showToast(t("player.leaveError"), "error");
+          return;
+        }
+      }
+
+      if (disposed) return;
+      clearRegistration();
+      stopStatusPolling();
+      window.location.assign("/player/register");
+    }
+
     function renderLoading() {
       panel.innerHTML = `
         <div class="panel-loading" role="status">
           <span class="loading-orbit" aria-hidden="true"><span></span></span>
-          <p class="eyebrow">${t("client.checkIn")}</p>
-          <h1 class="panel-title">${t("client.loadingTitle")}</h1>
-          <p class="panel-copy">${t("client.loadingCopy")}</p>
+          <p class="eyebrow">${t("player.checkIn")}</p>
+          <h1 class="panel-title">${t("player.loadingTitle")}</h1>
+          <p class="panel-copy">${t("player.loadingCopy")}</p>
         </div>
       `;
     }
@@ -1732,7 +1757,7 @@
           <h1 class="panel-title"></h1>
           <p class="panel-copy"></p>
           <button class="btn btn-secondary panel-action" type="button" hidden></button>
-          <p class="panel-help">${t("client.panelHelp")}</p>
+          <p class="panel-help">${t("player.panelHelp")}</p>
         </div>
       `;
 
@@ -1755,12 +1780,12 @@
             <span class="stamp-ring"></span>
             <span class="stamp-glyph">${ICONS.player}</span>
           </div>
-          <p class="eyebrow">${t("client.eyebrowInvited")}</p>
-          <h1 class="panel-title">${t("client.nameTitle")}</h1>
-          <p class="panel-copy">${t("client.nameCopy")}</p>
+          <p class="eyebrow">${t("player.eyebrowInvited")}</p>
+          <h1 class="panel-title">${t("player.nameTitle")}</h1>
+          <p class="panel-copy">${t("player.nameCopy")}</p>
 
           <form id="join-form" class="join-form" novalidate>
-            <label class="field-label" for="player-name">${t("client.nameLabel")}</label>
+            <label class="field-label" for="player-name">${t("player.nameLabel")}</label>
             <input
               class="text-input"
               id="player-name"
@@ -1771,15 +1796,15 @@
               autocapitalize="words"
               enterkeyhint="done"
               spellcheck="false"
-              placeholder="${t("client.namePlaceholder")}"
+              placeholder="${t("player.namePlaceholder")}"
               aria-describedby="name-hint form-error"
               required
             />
-            <p class="field-hint" id="name-hint">${t("client.nameHint")}</p>
+            <p class="field-hint" id="name-hint">${t("player.nameHint")}</p>
             <p class="form-error" id="form-error" role="alert" hidden></p>
 
             <button class="btn btn-primary btn-wide" id="join-submit" type="submit">
-              <span id="join-submit-label">${t("client.join")}</span>
+              <span id="join-submit-label">${t("player.join")}</span>
               <span class="btn-arrow" aria-hidden="true">${ICONS.arrow}</span>
             </button>
           </form>
@@ -1788,7 +1813,7 @@
             <span class="panel-meta-session">
               ${t("common.session")}&nbsp;<code id="form-session"></code>
             </span>
-            <span>${t("client.storedForSession")}</span>
+            <span>${t("player.storedForSession")}</span>
           </div>
         </div>
       `;
@@ -1813,7 +1838,7 @@
       function setSubmitting(isSubmitting) {
         submit.disabled = isSubmitting;
         input.disabled = isSubmitting;
-        submitLabel.textContent = isSubmitting ? t("client.joining") : t("client.join");
+        submitLabel.textContent = isSubmitting ? t("player.joining") : t("player.join");
         form.setAttribute("aria-busy", isSubmitting ? "true" : "false");
       }
 
@@ -1839,13 +1864,13 @@
         const name = input.value.trim().split(/\s+/).filter(Boolean).join(" ");
 
         if (!name) {
-          showFormError(t("client.nameRequired"));
+          showFormError(t("player.nameRequired"));
           input.focus();
           return;
         }
 
         if (Array.from(name).length > 80) {
-          showFormError(t("client.nameTooLong"));
+          showFormError(t("player.nameTooLong"));
           input.focus();
           return;
         }
@@ -1853,12 +1878,12 @@
         setSubmitting(true);
 
         try {
-          const clientId = generateUuid();
-          const registration = await requestJson("/api/register", {
+          const playerId = generateUuid();
+          const registration = await requestJson("/api/player/register", {
             method: "POST",
             body: JSON.stringify({
               sessionId,
-              clientId,
+              playerId,
               name,
             }),
           });
@@ -1867,7 +1892,7 @@
 
           const saved = {
             sessionId,
-            clientId: registration.clientId,
+            playerId: registration.playerId,
             name: registration.name,
             score: registration.score,
             greeting: registration.greeting,
@@ -1876,7 +1901,7 @@
           saveRegistration(saved);
 
           try {
-            const state = await requestJson(clientStateUrl(saved));
+            const state = await requestJson(playerStateUrl(saved));
             if (disposed) return;
             if (state.round) {
               goToGame();
@@ -1897,8 +1922,8 @@
           if (error.status === 409) {
             const code = error.payload?.code;
 
-            if (code === "duplicateClient") {
-              showFormError(t("client.duplicateClient"));
+            if (code === "duplicatePlayer") {
+              showFormError(t("player.duplicatePlayer"));
               setSubmitting(false);
               input.focus();
               return;
@@ -1906,9 +1931,9 @@
 
             if (code === "sessionFull") {
               renderNotice({
-                kicker: t("client.sessionFullKicker"),
-                title: t("client.sessionFullTitle"),
-                description: t("client.sessionFullCopy"),
+                kicker: t("player.sessionFullKicker"),
+                title: t("player.sessionFullTitle"),
+                description: t("player.sessionFullCopy"),
                 icon: "clock",
                 tone: "expired",
                 action: { label: t("common.tryAgain"), onClick: init },
@@ -1918,16 +1943,16 @@
 
             clearRegistration();
             renderNotice({
-              kicker: t("client.inviteMissingKicker"),
-              title: t("client.sessionEndedTitle"),
-              description: t("client.sessionEndedCopy"),
+              kicker: t("player.inviteMissingKicker"),
+              title: t("player.sessionEndedTitle"),
+              description: t("player.sessionEndedCopy"),
               icon: "clock",
               tone: "expired",
             });
             return;
           }
 
-          showFormError(errorMessage(error, t("client.registerError")));
+          showFormError(errorMessage(error, t("player.registerError")));
           setSubmitting(false);
           input.focus();
         }
@@ -1938,7 +1963,7 @@
       panel.innerHTML = `
         <div class="panel-success">
           <div class="success-mark" aria-hidden="true">${ICONS.check}</div>
-          <p class="eyebrow">${t("client.registeredEyebrow")}</p>
+          <p class="eyebrow">${t("player.registeredEyebrow")}</p>
           <h1 class="panel-title success-title"></h1>
           <p class="panel-copy success-copy"></p>
 
@@ -1952,31 +1977,51 @@
               <strong class="ticket-value"></strong>
             </div>
             <div class="ticket-id">
-              <span class="ticket-label">${t("client.uuid")}</span>
+              <span class="ticket-label">${t("player.uuid")}</span>
               <code></code>
             </div>
           </div>
 
-          <p class="success-hint">${t("client.keepOpen")}</p>
+          <p class="success-hint">${t("player.keepOpen")}</p>
           <div class="success-session">
             <span id="success-session-id"></span>
-            <span>${t("client.onTheList")}</span>
+            <span>${t("player.onTheList")}</span>
+          </div>
+
+          <div class="player-lobby-actions">
+            <button class="btn btn-primary btn-wide" id="start-session-player" type="button">
+              <span id="start-session-player-label">${t("player.startSession")}</span>
+              <span class="btn-arrow" aria-hidden="true">${ICONS.arrow}</span>
+            </button>
+            <button class="btn btn-secondary btn-wide" id="leave-session-player" type="button">
+              ${t("player.leaveSession")}
+            </button>
+            <p class="success-hint player-start-status" id="start-session-status"></p>
           </div>
         </div>
       `;
 
-      panel.querySelector(".success-title").textContent = t("client.welcome", {
+      panel.querySelector(".success-title").textContent = t("player.welcome", {
         name: registration.name,
       });
       panel.querySelector(".success-copy").textContent = t(
-        restored ? "client.registeredRestoredCopy" : "client.registeredCopy",
+        restored ? "player.registeredRestoredCopy" : "player.registeredCopy",
       );
       panel.querySelector(".ticket-name").textContent = registration.name;
       panel.querySelector(".ticket-value").textContent = String(registration.score ?? 0);
-      panel.querySelector(".ticket-id code").textContent = registration.clientId;
-      panel.querySelector("#success-session-id").textContent = t("client.sessionShort", {
+      panel.querySelector(".ticket-id code").textContent = registration.playerId;
+      panel.querySelector("#success-session-id").textContent = t("player.sessionShort", {
         id: shortSessionId(registration.sessionId),
       });
+
+      const startButton = panel.querySelector("#start-session-player");
+      const startLabel = panel.querySelector("#start-session-player-label");
+      startButton.addEventListener("click", () =>
+        startLobbySession(registration, startButton, startLabel),
+      );
+      panel
+        .querySelector("#leave-session-player")
+        .addEventListener("click", () => leaveLobby(registration));
 
       startStatusPolling(registration);
     }
@@ -1986,9 +2031,9 @@
 
       if (!sessionId) {
         renderNotice({
-          kicker: t("client.inviteMissingKicker"),
-          title: t("client.inviteMissingTitle"),
-          description: t("client.inviteMissingCopy"),
+          kicker: t("player.inviteMissingKicker"),
+          title: t("player.inviteMissingTitle"),
+          description: t("player.inviteMissingCopy"),
           icon: "unplug",
           tone: "muted",
         });
@@ -1997,9 +2042,9 @@
 
       if (!isUuid(sessionId)) {
         renderNotice({
-          kicker: t("client.inviteMissingKicker"),
-          title: t("client.invalidTitle"),
-          description: t("client.invalidCopy"),
+          kicker: t("player.inviteMissingKicker"),
+          title: t("player.invalidTitle"),
+          description: t("player.invalidCopy"),
           icon: "unplug",
           tone: "muted",
         });
@@ -2011,7 +2056,7 @@
 
       try {
         if (saved) {
-          const state = await requestJson(clientStateUrl(saved));
+          const state = await requestJson(playerStateUrl(saved));
           if (disposed) return;
           if (state.round) {
             goToGame();
@@ -2028,7 +2073,7 @@
           renderForm();
         }
       } catch (error) {
-        if (disposed || stateRevision !== revisionAtStart) return;
+        if (disposed) return;
 
         if (error.status === 404) {
           showRegistrationClosed(error);
@@ -2043,9 +2088,9 @@
         }
 
         renderNotice({
-          kicker: t("client.inviteMissingKicker"),
-          title: t("client.unreachableTitle"),
-          description: t("client.unreachableCopy"),
+          kicker: t("player.inviteMissingKicker"),
+          title: t("player.unreachableTitle"),
+          description: t("player.unreachableCopy"),
           icon: "unplug",
           tone: "muted",
           action: { label: t("common.tryAgain"), onClick: init },
@@ -2067,6 +2112,7 @@
           </div>
           <div class="game-topbar-actions">
             <span class="game-session-chip" id="game-session-chip"></span>
+            <button class="leave-session-button" id="leave-session" type="button">${t("player.leaveSession")}</button>
             ${languageSwitchMarkup()}
           </div>
         </header>
@@ -2170,9 +2216,9 @@
 
     if (!sessionId || !isUuid(sessionId)) {
       renderGameNotice({
-        kicker: t("client.inviteMissingKicker"),
-        title: t("client.invalidTitle"),
-        description: t("client.invalidCopy"),
+        kicker: t("player.inviteMissingKicker"),
+        title: t("player.invalidTitle"),
+        description: t("player.invalidCopy"),
         icon: "unplug",
       });
       return;
@@ -2180,7 +2226,7 @@
 
     if (!saved) {
       window.location.replace(
-        `/client/register?session=${encodeURIComponent(sessionId)}`,
+        `/player/register?session=${encodeURIComponent(sessionId)}`,
       );
       return;
     }
@@ -2204,6 +2250,7 @@
       rackArea: document.getElementById("rack-area"),
       gameRoundChip: document.getElementById("game-round-chip"),
       gameSessionChip: document.getElementById("game-session-chip"),
+      leaveSession: document.getElementById("leave-session"),
       poolCount: document.getElementById("pool-count"),
       sortRuns: document.getElementById("sort-runs"),
       sortGroups: document.getElementById("sort-groups"),
@@ -2220,7 +2267,7 @@
     let disposed = false;
     let data = null;
     let rack = [];
-    let rackOrder = loadRackOrder(sessionId, saved.clientId);
+    let rackOrder = loadRackOrder(sessionId, saved.playerId);
     let pollTimer = null;
     let clockTimer = null;
     let requestInFlight = false;
@@ -2353,7 +2400,7 @@
 
     function applyState(next) {
       data = next;
-      if (data?.round && !data.round.waiting) {
+      if (data?.round) {
         rack = applyRackOrder(data.round.rack ?? [], rackOrder);
       } else {
         rack = [];
@@ -2373,7 +2420,6 @@
         card.className = "player-card";
         if (player.isSelf) card.classList.add("is-self");
         if (player.isCurrentTurn) card.classList.add("is-current");
-        if (player.waiting) card.classList.add("is-waiting");
 
         const avatarWrap = document.createElement("div");
         avatarWrap.className = "player-avatar-wrap";
@@ -2435,12 +2481,6 @@
           badge.textContent = t("game.you");
           card.appendChild(badge);
         }
-        if (player.waiting) {
-          const badge = document.createElement("span");
-          badge.className = "player-waiting-badge";
-          badge.textContent = t("game.waiting");
-          card.appendChild(badge);
-        }
 
         return card;
       });
@@ -2485,11 +2525,11 @@
       const areaStyle = getComputedStyle(refs.rackArea);
       const rackStyle = getComputedStyle(refs.rack);
       const sortRail = refs.rackArea.querySelector(".sort-rail");
-      const sortWidth = sortRail ? sortRail.getBoundingClientRect().width : 0;
+      const sortWidth = sortRail ? sortRail.getBoundingPlayerRect().width : 0;
       const groupGap = parseFloat(areaStyle.columnGap) || 10;
       const availableWidth = Math.max(
         80,
-        refs.rackArea.clientWidth -
+        refs.rackArea.playerWidth -
           parseFloat(areaStyle.paddingLeft) -
           parseFloat(areaStyle.paddingRight) -
           sortWidth -
@@ -2514,13 +2554,13 @@
       const style = getComputedStyle(refs.tableArea);
       const availableWidth = Math.max(
         80,
-        refs.tableArea.clientWidth -
+        refs.tableArea.playerWidth -
           parseFloat(style.paddingLeft) -
           parseFloat(style.paddingRight),
       );
       const availableHeight = Math.max(
         80,
-        refs.tableArea.clientHeight -
+        refs.tableArea.playerHeight -
           parseFloat(style.paddingTop) -
           parseFloat(style.paddingBottom),
       );
@@ -2628,8 +2668,8 @@
       const baseWidth = baseRackTileWidth();
       const layoutSignature = JSON.stringify({
         sets: sets.map((set) => set.map((tile) => tile.id)),
-        width: refs.tableArea.clientWidth,
-        height: refs.tableArea.clientHeight,
+        width: refs.tableArea.playerWidth,
+        height: refs.tableArea.playerHeight,
         baseWidth,
       });
 
@@ -2693,7 +2733,7 @@
       refs.rack.replaceChildren(...rows);
 
       const round = data?.round;
-      const hasRack = Boolean(round) && !round.waiting;
+      const hasRack = Boolean(round);
       const canSort =
         hasRack &&
         !round.finished &&
@@ -2708,7 +2748,6 @@
       const round = data?.round;
       const show =
         Boolean(round) &&
-        !round.waiting &&
         round.isCurrentPlayer &&
         round.initialMeldRequired;
       refs.tableHint.hidden = !show;
@@ -2717,9 +2756,7 @@
 
     function updateCheckButton() {
       const round = data?.round;
-      const show = Boolean(
-        round && !round.waiting && round.isCurrentPlayer,
-      );
+      const show = Boolean(round && round.isCurrentPlayer);
       refs.turnCheck.hidden = !show;
       refs.turnCheck.disabled = isChecking || isSaving || isDragging;
       refs.turnCheck.classList.toggle("is-busy", isChecking);
@@ -2741,7 +2778,6 @@
     function canMoveTiles() {
       return Boolean(
         data?.round &&
-          !data.round.waiting &&
           data.round.isCurrentPlayer &&
           !isSaving &&
           !isChecking &&
@@ -2794,7 +2830,7 @@
       refs.tableSets
         .querySelectorAll(".table-set .game-tile")
         .forEach((tileElement) => {
-          const rect = tileElement.getBoundingClientRect();
+          const rect = tileElement.getBoundingPlayerRect();
           const dx = Math.max(rect.left - x, 0, x - rect.right);
           const dy = Math.max(rect.top - y, 0, y - rect.bottom);
           const distance = Math.hypot(dx, dy);
@@ -2825,7 +2861,7 @@
       );
       if (tableTile) {
         const setElement = tableTile.closest(".table-set");
-        const rect = tableTile.getBoundingClientRect();
+        const rect = tableTile.getBoundingPlayerRect();
         return {
           kind: "table-tile",
           setId: Number(setElement.dataset.setIndex),
@@ -2843,7 +2879,7 @@
         let nearest = null;
         let nearestDistance = Infinity;
         tiles.forEach((tileElement) => {
-          const rect = tileElement.getBoundingClientRect();
+          const rect = tileElement.getBoundingPlayerRect();
           const distance = Math.abs(x - (rect.left + rect.width / 2));
           if (distance < nearestDistance) {
             nearestDistance = distance;
@@ -2869,7 +2905,7 @@
           element.closest("#rack"),
       );
       if (rackTile) {
-        const rect = rackTile.getBoundingClientRect();
+        const rect = rackTile.getBoundingPlayerRect();
         return {
           kind: "rack-tile",
           tileId: rackTile.dataset.tileId,
@@ -2918,11 +2954,11 @@
       return target;
     }
 
-    function updateDragGhost(clientX, clientY) {
+    function updateDragGhost(playerX, playerY) {
       if (!dragCandidate?.ghost) return;
       dragCandidate.ghost.style.transform = `translate(${
-        clientX - dragCandidate.offsetX
-      }px, ${clientY - dragCandidate.offsetY}px)`;
+        playerX - dragCandidate.offsetX
+      }px, ${playerY - dragCandidate.offsetY}px)`;
     }
 
     function activateDrag() {
@@ -2935,7 +2971,7 @@
       dragCandidate.sourceEl.classList.add("is-drag-source");
       dragCandidate.sourceEl.setAttribute("aria-grabbed", "true");
 
-      const rect = dragCandidate.sourceEl.getBoundingClientRect();
+      const rect = dragCandidate.sourceEl.getBoundingPlayerRect();
       const ghost = dragCandidate.sourceEl.cloneNode(true);
       ghost.classList.add("drag-ghost");
       ghost.classList.remove(
@@ -2998,16 +3034,16 @@
       const found = findTileById(tileElement.dataset.tileId);
       if (!found) return;
 
-      const rect = tileElement.getBoundingClientRect();
+      const rect = tileElement.getBoundingPlayerRect();
       dragCandidate = {
         tile: found.tile,
         kind: found.kind,
         sourceEl: tileElement,
         pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        offsetX: event.clientX - rect.left,
-        offsetY: event.clientY - rect.top,
+        startX: event.playerX,
+        startY: event.playerY,
+        offsetX: event.playerX - rect.left,
+        offsetY: event.playerY - rect.top,
         ghost: null,
       };
 
@@ -3022,8 +3058,8 @@
       if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
 
       const distance = Math.hypot(
-        event.clientX - dragCandidate.startX,
-        event.clientY - dragCandidate.startY,
+        event.playerX - dragCandidate.startX,
+        event.playerY - dragCandidate.startY,
       );
 
       if (!isDragging) {
@@ -3032,8 +3068,8 @@
       }
 
       event.preventDefault();
-      updateDragGhost(event.clientX, event.clientY);
-      updateDropPreview(event.clientX, event.clientY);
+      updateDragGhost(event.playerX, event.playerY);
+      updateDropPreview(event.playerX, event.playerY);
     }
 
     function onTilePointerUp(event) {
@@ -3044,7 +3080,7 @@
       let target = null;
 
       if (wasDragging) {
-        target = updateDropPreview(event.clientX, event.clientY);
+        target = updateDropPreview(event.playerX, event.playerY);
       }
 
       cleanupDrag();
@@ -3128,7 +3164,7 @@
       data.round.rack = newRack;
       rack = newRack;
       rackOrder = rack.map((entry) => entry.id);
-      saveRackOrder(sessionId, saved.clientId, rack);
+      saveRackOrder(sessionId, saved.playerId, rack);
 
       isSaving = true;
       render();
@@ -3137,11 +3173,11 @@
 
     async function persistMove(tableIds, rackIds) {
       try {
-        const state = await requestJson("/api/client/move", {
+        const state = await requestJson("/api/player/move", {
           method: "POST",
           body: JSON.stringify({
             sessionId,
-            clientId: saved.clientId,
+            playerId: saved.playerId,
             table: tableIds,
             rack: rackIds,
           }),
@@ -3169,6 +3205,32 @@
       }
     }
 
+    async function leaveSession() {
+      if (!data || isSaving || isChecking || isDragging) return;
+      if (!window.confirm(t("player.leaveConfirm"))) return;
+
+      try {
+        await requestJson("/api/player/leave", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            playerId: saved.playerId,
+          }),
+        });
+      } catch (error) {
+        if (error.status !== 404) {
+          showToast(t("player.leaveError"), "error");
+          return;
+        }
+      }
+
+      if (disposed) return;
+      clearRegistration();
+      stopPolling();
+      stopClock();
+      window.location.assign("/player/register");
+    }
+
     async function checkTurn() {
       if (
         !data?.round?.isCurrentPlayer ||
@@ -3186,11 +3248,11 @@
       refs.sortGroups.disabled = true;
 
       try {
-        const result = await requestJson("/api/client/check", {
+        const result = await requestJson("/api/player/check", {
           method: "POST",
           body: JSON.stringify({
             sessionId,
-            clientId: saved.clientId,
+            playerId: saved.playerId,
           }),
         });
         if (disposed) return;
@@ -3278,11 +3340,11 @@
       updateCheckButton();
 
       try {
-        const result = await requestJson("/api/client/draw", {
+        const result = await requestJson("/api/player/draw", {
           method: "POST",
           body: JSON.stringify({
             sessionId,
-            clientId: saved.clientId,
+            playerId: saved.playerId,
           }),
         });
         if (disposed) return;
@@ -3357,16 +3419,6 @@
         return;
       }
 
-      if (round.waiting) {
-        showGameOverlay({
-          kicker: t("game.waitingKicker"),
-          title: t("game.waitingNextRoundTitle"),
-          copy: t("game.waitingNextRoundCopy"),
-          icon: ICONS.clock,
-        });
-        return;
-      }
-
       hideGameOverlay();
     }
 
@@ -3377,11 +3429,12 @@
       refs.gameRoundChip.textContent = round
         ? t("game.roundLabel", { number: round.number })
         : t("game.lobby");
-      refs.gameSessionChip.textContent = t("client.sessionShort", {
+      refs.gameSessionChip.textContent = t("player.sessionShort", {
         id: shortSessionId(data.sessionId),
       });
       refs.poolCount.textContent = round ? String(round.poolTileCount) : "–";
-      refs.rackArea.hidden = !(round && !round.waiting);
+      refs.leaveSession.disabled = isSaving || isChecking || isDragging;
+      refs.rackArea.hidden = !round;
 
       renderPlayerRail();
       renderRack();
@@ -3408,7 +3461,7 @@
 
       try {
         const state = await requestJson(
-          clientStateEndpoint(sessionId, saved.clientId),
+          playerStateEndpoint(sessionId, saved.playerId),
         );
         if (stateRevision !== revisionAtStart) {
           return;
@@ -3432,18 +3485,18 @@
           stopClock();
           data = null;
           clearRegistration();
-          const removed = error.payload?.code === "clientRemoved";
+          const removed = error.payload?.code === "playerRemoved";
           renderGameNotice({
-            kicker: removed ? t("client.removedKicker") : t("client.sessionEndedKicker"),
-            title: removed ? t("client.removedTitle") : t("client.sessionEndedTitle"),
-            description: removed ? t("client.removedCopy") : t("client.sessionEndedCopy"),
+            kicker: removed ? t("player.removedKicker") : t("player.sessionEndedKicker"),
+            title: removed ? t("player.removedTitle") : t("player.sessionEndedTitle"),
+            description: removed ? t("player.removedCopy") : t("player.sessionEndedCopy"),
             icon: removed ? "unplug" : "clock",
             action: removed
               ? {
                   label: t("game.registerAgain"),
                   onClick: () =>
                     window.location.assign(
-                      `/client/register?session=${encodeURIComponent(sessionId)}`,
+                      `/player/register?session=${encodeURIComponent(sessionId)}`,
                     ),
                 }
               : undefined,
@@ -3455,14 +3508,14 @@
           stopPolling();
           stopClock();
           renderGameNotice({
-            kicker: t("client.inviteMissingKicker"),
-            title: t("client.unreachableTitle"),
-            description: t("client.unreachableCopy"),
+            kicker: t("player.inviteMissingKicker"),
+            title: t("player.unreachableTitle"),
+            description: t("player.unreachableCopy"),
             icon: "unplug",
             action: { label: t("common.tryAgain"), onClick: () => route() },
           });
         } else if (!quiet) {
-          showToast(t("client.unreachableCopy"), "error");
+          showToast(t("player.unreachableCopy"), "error");
         }
       } finally {
         requestInFlight = false;
@@ -3477,7 +3530,7 @@
       if (rack.length === 0) return;
       rack = sortRackRuns(rack);
       rackOrder = rack.map((tile) => tile.id);
-      saveRackOrder(sessionId, saved.clientId, rack);
+      saveRackOrder(sessionId, saved.playerId, rack);
       renderRack();
     });
 
@@ -3485,12 +3538,13 @@
       if (rack.length === 0) return;
       rack = sortRackGroups(rack);
       rackOrder = rack.map((tile) => tile.id);
-      saveRackOrder(sessionId, saved.clientId, rack);
+      saveRackOrder(sessionId, saved.playerId, rack);
       renderRack();
     });
 
     refs.turnCheck.addEventListener("click", checkTurn);
     refs.drawButton.addEventListener("click", drawTile);
+    refs.leaveSession.addEventListener("click", leaveSession);
     refs.rack.addEventListener("pointerdown", onTilePointerDown);
     refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
 
@@ -3546,7 +3600,7 @@
 
         <footer class="join-footer">
           <span>Romme</span>
-          <span>${t("client.memoryOnly")}</span>
+          <span>${t("player.memoryOnly")}</span>
         </footer>
       </div>
     `;
