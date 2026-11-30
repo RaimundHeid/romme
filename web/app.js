@@ -2525,11 +2525,11 @@
       const areaStyle = getComputedStyle(refs.rackArea);
       const rackStyle = getComputedStyle(refs.rack);
       const sortRail = refs.rackArea.querySelector(".sort-rail");
-      const sortWidth = sortRail ? sortRail.getBoundingPlayerRect().width : 0;
+      const sortWidth = sortRail ? sortRail.getBoundingClientRect().width : 0;
       const groupGap = parseFloat(areaStyle.columnGap) || 10;
       const availableWidth = Math.max(
         80,
-        refs.rackArea.playerWidth -
+        refs.rackArea.clientWidth -
           parseFloat(areaStyle.paddingLeft) -
           parseFloat(areaStyle.paddingRight) -
           sortWidth -
@@ -2554,13 +2554,13 @@
       const style = getComputedStyle(refs.tableArea);
       const availableWidth = Math.max(
         80,
-        refs.tableArea.playerWidth -
+        refs.tableArea.clientWidth -
           parseFloat(style.paddingLeft) -
           parseFloat(style.paddingRight),
       );
       const availableHeight = Math.max(
         80,
-        refs.tableArea.playerHeight -
+        refs.tableArea.clientHeight -
           parseFloat(style.paddingTop) -
           parseFloat(style.paddingBottom),
       );
@@ -2668,8 +2668,8 @@
       const baseWidth = baseRackTileWidth();
       const layoutSignature = JSON.stringify({
         sets: sets.map((set) => set.map((tile) => tile.id)),
-        width: refs.tableArea.playerWidth,
-        height: refs.tableArea.playerHeight,
+        width: refs.tableArea.clientWidth,
+        height: refs.tableArea.clientHeight,
         baseWidth,
       });
 
@@ -2830,7 +2830,7 @@
       refs.tableSets
         .querySelectorAll(".table-set .game-tile")
         .forEach((tileElement) => {
-          const rect = tileElement.getBoundingPlayerRect();
+          const rect = tileElement.getBoundingClientRect();
           const dx = Math.max(rect.left - x, 0, x - rect.right);
           const dy = Math.max(rect.top - y, 0, y - rect.bottom);
           const distance = Math.hypot(dx, dy);
@@ -2861,7 +2861,7 @@
       );
       if (tableTile) {
         const setElement = tableTile.closest(".table-set");
-        const rect = tableTile.getBoundingPlayerRect();
+        const rect = tableTile.getBoundingClientRect();
         return {
           kind: "table-tile",
           setId: Number(setElement.dataset.setIndex),
@@ -2879,7 +2879,7 @@
         let nearest = null;
         let nearestDistance = Infinity;
         tiles.forEach((tileElement) => {
-          const rect = tileElement.getBoundingPlayerRect();
+          const rect = tileElement.getBoundingClientRect();
           const distance = Math.abs(x - (rect.left + rect.width / 2));
           if (distance < nearestDistance) {
             nearestDistance = distance;
@@ -2905,7 +2905,7 @@
           element.closest("#rack"),
       );
       if (rackTile) {
-        const rect = rackTile.getBoundingPlayerRect();
+        const rect = rackTile.getBoundingClientRect();
         return {
           kind: "rack-tile",
           tileId: rackTile.dataset.tileId,
@@ -2954,11 +2954,11 @@
       return target;
     }
 
-    function updateDragGhost(playerX, playerY) {
+    function updateDragGhost(clientX, clientY) {
       if (!dragCandidate?.ghost) return;
       dragCandidate.ghost.style.transform = `translate(${
-        playerX - dragCandidate.offsetX
-      }px, ${playerY - dragCandidate.offsetY}px)`;
+        clientX - dragCandidate.offsetX
+      }px, ${clientY - dragCandidate.offsetY}px)`;
     }
 
     function activateDrag() {
@@ -2971,7 +2971,7 @@
       dragCandidate.sourceEl.classList.add("is-drag-source");
       dragCandidate.sourceEl.setAttribute("aria-grabbed", "true");
 
-      const rect = dragCandidate.sourceEl.getBoundingPlayerRect();
+      const rect = dragCandidate.sourceEl.getBoundingClientRect();
       const ghost = dragCandidate.sourceEl.cloneNode(true);
       ghost.classList.add("drag-ghost");
       ghost.classList.remove(
@@ -3034,16 +3034,16 @@
       const found = findTileById(tileElement.dataset.tileId);
       if (!found) return;
 
-      const rect = tileElement.getBoundingPlayerRect();
+      const rect = tileElement.getBoundingClientRect();
       dragCandidate = {
         tile: found.tile,
         kind: found.kind,
         sourceEl: tileElement,
         pointerId: event.pointerId,
-        startX: event.playerX,
-        startY: event.playerY,
-        offsetX: event.playerX - rect.left,
-        offsetY: event.playerY - rect.top,
+        startX: event.clientX,
+        startY: event.clientY,
+        offsetX: event.clientX - rect.left,
+        offsetY: event.clientY - rect.top,
         ghost: null,
       };
 
@@ -3058,8 +3058,8 @@
       if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
 
       const distance = Math.hypot(
-        event.playerX - dragCandidate.startX,
-        event.playerY - dragCandidate.startY,
+        event.clientX - dragCandidate.startX,
+        event.clientY - dragCandidate.startY,
       );
 
       if (!isDragging) {
@@ -3068,8 +3068,8 @@
       }
 
       event.preventDefault();
-      updateDragGhost(event.playerX, event.playerY);
-      updateDropPreview(event.playerX, event.playerY);
+      updateDragGhost(event.clientX, event.clientY);
+      updateDropPreview(event.clientX, event.clientY);
     }
 
     function onTilePointerUp(event) {
@@ -3080,7 +3080,7 @@
       let target = null;
 
       if (wasDragging) {
-        target = updateDropPreview(event.playerX, event.playerY);
+        target = updateDropPreview(event.clientX, event.clientY);
       }
 
       cleanupDrag();
