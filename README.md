@@ -75,7 +75,8 @@ binary.
    (seven normally) before continuing at the lower left, so the deal is 7 + 7. The tray
    keeps its two-row size even when few tiles remain. **789** sorts runs by colour and
    **777** sorts groups by number; the chosen order is remembered locally. When a new
-   turn starts, every tile on the table briefly pulses with a white border for one second.
+   turn starts, the player whose turn it is sees every table tile pulse with a white
+   border for one second; other players see the normal board.
 7. Players drag single tiles between their rack and the table. Tiles snap into
    horizontal sets when dropped on or just beside another table tile, with a small snap
    radius; empty table space farther away starts a new set. Inserting a tile in the middle

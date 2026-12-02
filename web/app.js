@@ -2790,7 +2790,7 @@
 
     function flashTurnStart() {
       const round = data?.round;
-      if (!round || round.finished) return;
+      if (!round || round.finished || !round.isCurrentPlayer) return;
 
       const key = `${round.number}:${round.turnStartedAt}`;
       if (key === lastTurnFlashKey) return;
