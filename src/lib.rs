@@ -245,6 +245,13 @@ impl Session {
         self.players.iter().find(|player| player.id == player_id)
     }
 
+    #[cfg(test)]
+    fn player_mut(&mut self, player_id: Uuid) -> Option<&mut PlayerRecord> {
+        self.players
+            .iter_mut()
+            .find(|player| player.id == player_id)
+    }
+
     /// Build the random turn order before the first round, then keep it in
     /// sync with later registrations and removals. Late registrants join at
     /// the end; the position of the next round's starter is retained.
@@ -378,6 +385,7 @@ impl Session {
             pool,
             winner_id: None,
             winner_gain: 0,
+            wrong_order_pending: false,
         });
 
         Ok(())
@@ -466,6 +474,7 @@ impl Session {
             pool,
             winner_id: None,
             winner_gain: 0,
+            wrong_order_pending: false,
         });
         Ok(true)
     }
@@ -679,6 +688,7 @@ impl Session {
                 round.current_player_id = next_player;
                 round.turn_started_at = SystemTime::now();
                 round.turn_table_snapshot = table_snapshot;
+                round.wrong_order_pending = false;
             }
             if let Some(player) = self
                 .players
@@ -1027,6 +1037,12 @@ impl Session {
             set_values.push(value);
         }
 
+        let wrong_order_ids = wrong_order_tile_ids(&table);
+        let wrong_order_pending = self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.wrong_order_pending);
+
         let rack_ids = rack
             .iter()
             .map(|tile| tile.id().to_owned())
@@ -1037,6 +1053,16 @@ impl Session {
             .cloned()
             .collect::<HashSet<_>>();
         if new_tile_ids.is_empty() {
+            if wrong_order_pending {
+                if table_valid && wrong_order_ids.is_empty() {
+                    self.clear_wrong_order();
+                } else {
+                    return self.wrong_order_penalty(player_id);
+                }
+            } else if table_valid && !wrong_order_ids.is_empty() {
+                return Ok(self.remember_wrong_order(&wrong_order_ids));
+            }
+
             if rack.is_empty() && table_valid && has_initial_meld {
                 self.finish_round(player_id);
                 return Ok(CheckResult {
@@ -1117,6 +1143,16 @@ impl Session {
             }
         }
 
+        if wrong_order_pending {
+            if table_valid && initial_meld_valid && wrong_order_ids.is_empty() {
+                self.clear_wrong_order();
+            } else {
+                return self.wrong_order_penalty(player_id);
+            }
+        } else if table_valid && initial_meld_valid && !wrong_order_ids.is_empty() {
+            return Ok(self.remember_wrong_order(&wrong_order_ids));
+        }
+
         if !table_valid || !initial_meld_valid {
             let mut seen = HashSet::new();
             invalid_tile_ids.retain(|tile_id| seen.insert(tile_id.clone()));
@@ -1167,6 +1203,48 @@ impl Session {
             invalid_tile_ids: Vec::new(),
             no_play: false,
             drawn_tile: None,
+        })
+    }
+
+    fn remember_wrong_order(&mut self, tile_ids: &[String]) -> CheckResult {
+        if let Some(round) = self.round.as_mut() {
+            round.wrong_order_pending = true;
+        }
+        CheckResult {
+            valid: false,
+            reason: Some(CheckReason::WrongOrder),
+            invalid_tile_ids: tile_ids.to_vec(),
+            no_play: false,
+            drawn_tile: None,
+        }
+    }
+
+    fn clear_wrong_order(&mut self) {
+        if let Some(round) = self.round.as_mut() {
+            round.wrong_order_pending = false;
+        }
+    }
+
+    /// A second check with an unresolved ordering problem restores the turn
+    /// start, gives the player one pool tile when available, and passes the
+    /// turn.
+    fn wrong_order_penalty(&mut self, player_id: Uuid) -> Result<CheckResult, ApiError> {
+        self.restore_turn_start(player_id)?;
+        let drawn_tile = self.draw_pool_tile(player_id);
+        if self.advance_turn().is_none() {
+            return Err(ApiError::conflict(
+                "The next player could not be determined.",
+            ));
+        }
+        if let Some(round) = self.round.as_mut() {
+            round.wrong_order_pending = false;
+        }
+        Ok(CheckResult {
+            valid: false,
+            reason: Some(CheckReason::WrongOrderPenalty),
+            invalid_tile_ids: Vec::new(),
+            no_play: false,
+            drawn_tile,
         })
     }
 
@@ -1226,6 +1304,9 @@ impl Session {
         {
             player.turn_rack_snapshot = rack_snapshot;
         }
+        if let Some(round) = self.round.as_mut() {
+            round.wrong_order_pending = false;
+        }
 
         Some(next_player)
     }
@@ -1271,6 +1352,7 @@ struct Round {
     pool: Vec<Tile>,
     winner_id: Option<Uuid>,
     winner_gain: i64,
+    wrong_order_pending: bool,
 }
 
 impl Round {
@@ -1430,6 +1512,37 @@ fn validate_set(set: &[Tile]) -> Option<u32> {
         (None, Some(run)) => Some(run),
         (None, None) => None,
     }
+}
+
+/// A run is legal when sorted but only "ordered" if its displayed sequence
+/// matches one of the possible consecutive runs (Jokers may fill any slot).
+fn run_order_is_valid(set: &[Tile]) -> bool {
+    let naturals = set
+        .iter()
+        .filter_map(|tile| match tile {
+            Tile::Number { color, value, .. } => Some((*color, *value)),
+            Tile::Joker { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    let joker_count = set.len() - naturals.len();
+    if validate_run(&naturals, joker_count, set.len()).is_none() {
+        return true;
+    }
+
+    (1..=13usize.saturating_sub(set.len()) + 1).any(|start| {
+        set.iter().enumerate().all(|(index, tile)| match tile {
+            Tile::Joker { .. } => true,
+            Tile::Number { value, .. } => usize::from(*value) == start + index,
+        })
+    })
+}
+
+fn wrong_order_tile_ids(table: &[Vec<Tile>]) -> Vec<String> {
+    table
+        .iter()
+        .filter(|set| validate_set(set).is_some() && !run_order_is_valid(set))
+        .flat_map(|set| set.iter().map(|tile| tile.id().to_owned()))
+        .collect()
 }
 
 fn validate_group(naturals: &[(TileColor, u8)], joker_count: usize, length: usize) -> Option<u32> {
@@ -1670,6 +1783,7 @@ struct PlayerRoundView {
     winner_gain: i64,
     initial_meld_required: bool,
     retrievable_tile_ids: Vec<String>,
+    wrong_order_tile_ids: Vec<String>,
     table: Vec<Vec<Tile>>,
     rack: Vec<Tile>,
 }
@@ -1778,6 +1892,8 @@ enum CheckReason {
     InvalidTable,
     InitialMeld,
     InitialMeldMixed,
+    WrongOrder,
+    WrongOrderPenalty,
 }
 
 #[derive(Debug)]
@@ -2292,6 +2408,12 @@ fn player_state_response(
             Vec::new()
         };
 
+        let wrong_order_tile_ids = if round.wrong_order_pending {
+            wrong_order_tile_ids(&round.table)
+        } else {
+            Vec::new()
+        };
+
         PlayerRoundView {
             number: round.number,
             current_player_id: round.current_player_id,
@@ -2314,6 +2436,7 @@ fn player_state_response(
             winner_gain: round.winner_gain,
             initial_meld_required: is_current_player && !player.has_initial_meld,
             retrievable_tile_ids,
+            wrong_order_tile_ids,
             table: round.table.clone(),
             rack: player.rack.clone(),
         }
@@ -2714,6 +2837,7 @@ mod tests {
             pool: Vec::new(),
             winner_id: None,
             winner_gain: 0,
+            wrong_order_pending: false,
         });
         (session, player_a, player_b)
     }
@@ -2730,6 +2854,112 @@ mod tests {
         });
         session.turn_order.push(id);
         id
+    }
+
+    #[test]
+    fn run_order_is_checked_without_rejecting_the_set() {
+        let unordered = [
+            number("9r", TileColor::Red, 9),
+            number("8r", TileColor::Red, 8),
+            number("10r", TileColor::Red, 10),
+        ];
+        let ordered = [
+            number("8r", TileColor::Red, 8),
+            number("9r", TileColor::Red, 9),
+            number("10r", TileColor::Red, 10),
+        ];
+        assert!(validate_set(&unordered).is_some());
+        assert!(validate_set(&ordered).is_some());
+        assert!(!run_order_is_valid(&unordered));
+        assert!(run_order_is_valid(&ordered));
+
+        let joker_first = [
+            joker("j1"),
+            number("12r", TileColor::Red, 12),
+            number("13r", TileColor::Red, 13),
+        ];
+        assert!(run_order_is_valid(&joker_first));
+        let joker_middle = [
+            number("12r", TileColor::Red, 12),
+            joker("j1"),
+            number("13r", TileColor::Red, 13),
+        ];
+        assert!(!run_order_is_valid(&joker_middle));
+    }
+
+    #[test]
+    fn wrong_order_first_check_is_remembered_and_penalized_on_second_check() {
+        let table = vec![vec![
+            number("9r", TileColor::Red, 9),
+            number("8r", TileColor::Red, 8),
+            number("10r", TileColor::Red, 10),
+        ]];
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), table);
+        session.player_mut(player_a).unwrap().has_initial_meld = true;
+        session
+            .round
+            .as_mut()
+            .unwrap()
+            .pool
+            .push(number("5b", TileColor::Blue, 5));
+
+        let first = session.check_turn(player_a).unwrap();
+        assert!(!first.valid);
+        assert_eq!(first.reason, Some(CheckReason::WrongOrder));
+        assert!(session.round.as_ref().unwrap().wrong_order_pending);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+        assert_eq!(
+            player_state_response(&session, player_a)
+                .unwrap()
+                .round
+                .unwrap()
+                .wrong_order_tile_ids
+                .len(),
+            3
+        );
+
+        let second = session.check_turn(player_a).unwrap();
+        assert!(!second.valid);
+        assert_eq!(second.reason, Some(CheckReason::WrongOrderPenalty));
+        assert!(second.drawn_tile.is_some());
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        assert!(!session.round.as_ref().unwrap().wrong_order_pending);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 1);
+    }
+
+    #[test]
+    fn correcting_the_order_lets_the_turn_end_normally() {
+        let rack_a = vec![
+            number("9r", TileColor::Red, 9),
+            number("8r", TileColor::Red, 8),
+            number("10r", TileColor::Red, 10),
+            number("5b", TileColor::Blue, 5),
+        ];
+        let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
+        session.player_mut(player_a).unwrap().has_initial_meld = true;
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["9r".to_owned(), "8r".to_owned(), "10r".to_owned()]],
+                vec!["5b".to_owned()],
+            )
+            .unwrap();
+        let first = session.check_turn(player_a).unwrap();
+        assert_eq!(first.reason, Some(CheckReason::WrongOrder));
+        assert!(session.round.as_ref().unwrap().wrong_order_pending);
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["8r".to_owned(), "9r".to_owned(), "10r".to_owned()]],
+                vec!["5b".to_owned()],
+            )
+            .unwrap();
+        let corrected = session.check_turn(player_a).unwrap();
+        assert!(corrected.valid);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        assert!(!session.round.as_ref().unwrap().wrong_order_pending);
     }
 
     #[test]
@@ -2846,13 +3076,14 @@ mod tests {
     }
 
     #[test]
-    fn run_of_twelve_thirteen_and_a_joker_completes_the_initial_meld() {
+    fn run_of_eleven_twelve_thirteen_and_a_joker_completes_the_initial_meld() {
         for (label, set) in [
-            ("joker last", ["12r", "13r", "j1"]),
             ("joker first", ["j1", "12r", "13r"]),
-            ("joker between", ["12r", "j1", "13r"]),
+            ("joker between", ["11r", "j1", "13r"]),
+            ("joker last", ["11r", "12r", "j1"]),
         ] {
             let rack_a = vec![
+                number("11r", TileColor::Red, 11),
                 number("12r", TileColor::Red, 12),
                 number("13r", TileColor::Red, 13),
                 joker("j1"),
@@ -2861,11 +3092,16 @@ mod tests {
             let (mut session, player_a, player_b) =
                 test_session(rack_a, vec![number("9b", TileColor::Blue, 9)], Vec::new());
 
+            let rack_ids = ["11r", "12r", "13r", "j1", "5b"]
+                .into_iter()
+                .filter(|tile_id| !set.contains(tile_id))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
             session
                 .apply_move(
                     player_a,
                     vec![set.iter().map(|id| (*id).to_owned()).collect()],
-                    vec!["5b".to_owned()],
+                    rack_ids,
                 )
                 .unwrap();
 

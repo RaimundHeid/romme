@@ -83,7 +83,11 @@ binary.
    lines and only shrink when they cannot fit at rack size. The table is not re-arranged
    during a drag.
 8. The green check button validates every table set (groups, runs, Jokers) and the
-   30-point initial meld. A player's first meld must be built from their own rack tiles
+   30-point initial meld. A run in the wrong order is marked in amber without restoring
+   the turn and is remembered as the special “wrong order on checkout” situation. If the
+   player checks again while the table still has errors, the turn-start state is restored,
+   one tile is drawn from the pool when available, and the turn passes. After correcting
+   the order, a normal check ends the turn. A player's first meld must be built from their own rack tiles
    and cannot use tiles already on the table. Invalid turns restore the turn-start table
    and rack and briefly highlight the wrong tiles. A valid turn passes to the next
    player and starts their clock. If no new tile from the rack reached the table, the
@@ -206,7 +210,7 @@ to an untrusted network.
 | `POST` | `/api/player/leave` | Remove a player from the session and return their rack tiles to the pool. |
 | `GET` | `/api/player/state?sessionId=<uuid>&playerId=<uuid>` | Game state for one player: roster, turn clock, pool count, table, readiness, and that player's private rack. |
 | `POST` | `/api/player/move` | Replace the table and current player's rack with a new partition of the turn's tiles. |
-| `POST` | `/api/player/check` | Validate the table and initial meld; restore the turn-start state on failure or pass the turn on success. |
+| `POST` | `/api/player/check` | Validate the table and initial meld. A wrong-order run is returned as `wrongOrder` and marked; a second check with errors restores, draws, and passes. Other failures restore the turn-start state. |
 | `POST` | `/api/player/draw` | Restore the turn-start state, draw one pool tile into the current player's rack, and pass the turn. |
 
 `POST /api/player/register` returns `201 Created` with the stored player's name, UUID,
@@ -231,7 +235,8 @@ and rack. The server verifies that the request is a partition of the turn's tile
 only tiles from this turn's starting rack are returned to the rack, and that the caller
 is the current player. An invalid table row is automatically split at valid set
 boundaries when every resulting part has at least three tiles. `POST /api/player/check` validates all sets, including Jokers,
-and the initial 30-point meld. Invalid turns are restored and the response identifies
+and the initial 30-point meld. A valid run that is out of order is marked and retained for
+correction; a second check with unresolved errors applies the restore-and-draw penalty. Invalid turns are restored and the response identifies
 the tiles to highlight; valid turns advance to the next player. `POST /api/player/draw`
 restores the turn-start table and rack, appends one tile from the pool to the current
 player's rack, and advances the turn; an empty pool returns `409` with code
@@ -254,7 +259,8 @@ attributes and rate limiting), session creation and replacement, registration,
 duplicate and stale registration rejection, the four-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
 player, mid-round joiners, turn data, moves and turn partitions, invalid-check restoration,
-meld and Joker validation (including 12-13-Joker runs and mixed colours), randomized
+meld and Joker validation (including Joker runs and mixed colours), wrong-order run
+marking and the second-check penalty, randomized
 turn order and next-round starter rotation, automatic splitting of runs at valid
 boundaries, turn passing, no-play checks that draw from the pool, drawing (including
 without a move, after a failed check, and from an empty pool), round-end scoring

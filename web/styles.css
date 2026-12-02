@@ -5433,3 +5433,13 @@ body[data-page="game"] .toast-region {
   line-height: 1.5;
   text-align: center;
 }
+
+/* Valid run that is not in ascending order -------------------------------- */
+
+.game-tile.is-wrong-order {
+  outline: 3px solid rgba(246, 207, 116, 0.95);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 5px rgba(246, 207, 116, 0.2),
+    0 6px 12px rgba(0, 0, 0, 0.24);
+}

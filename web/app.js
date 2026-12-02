@@ -2778,6 +2778,13 @@
       refs.sortGroups.disabled = !canSort || rack.length === 0;
     }
 
+    function applyWrongOrderMarks() {
+      const wrong = new Set(data?.round?.wrongOrderTileIds ?? []);
+      document.querySelectorAll(".game-tile").forEach((tile) => {
+        tile.classList.toggle("is-wrong-order", wrong.has(tile.dataset.tileId));
+      });
+    }
+
     function renderTableHint() {
       const round = data?.round;
       const show =
@@ -3410,6 +3417,33 @@
           return;
         }
 
+        if (result.reason === "wrongOrder") {
+          applyState(result.state);
+          isChecking = false;
+          render();
+          showToast(t("game.checkWrongOrder"), "info");
+          return;
+        }
+
+        if (result.reason === "wrongOrderPenalty") {
+          applyState(result.state);
+          isChecking = false;
+          render();
+          showToast(
+            t(
+              result.drawnTile
+                ? "game.wrongOrderPenaltyDrew"
+                : "game.wrongOrderPenaltyPoolEmpty",
+              {
+                tile: result.drawnTile ? tileLabel(result.drawnTile) : "",
+                name: result.state.round?.currentPlayerName ?? "",
+              },
+            ),
+            "error",
+          );
+          return;
+        }
+
         highlightInvalidTiles(result.invalidTileIds ?? []);
         const reasonKey =
           result.reason === "initialMeld"
@@ -3660,6 +3694,7 @@
       renderPlayerRail();
       renderRack();
       renderTable();
+      applyWrongOrderMarks();
       renderTableHint();
       updateCheckButton();
       updateOverlay();

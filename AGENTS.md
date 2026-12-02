@@ -164,6 +164,12 @@ a Joker left on a rack counts as 30 points.
   whenever an arrangement fits. Gaps are tightened and sets are re-packed before any
   shrinking; only when no arrangement fits does the whole table shrink uniformly. The
   table is never re-arranged while a tile is being dragged.
+- A run must be displayed in ascending consecutive order. A same-colour run in the wrong
+  order is a legal set but is marked in amber on the first check without restoring the
+  turn. The server remembers the wrong-order state for the current turn. If the player
+  checks again while errors remain, the turn-start state is restored, one pool tile is
+  drawn when available, and the turn passes. Correcting the order and checking normally
+  ends the turn.
 - The green check validates every table set (groups, runs, and Joker substitutions) and,
   if the player has not melded yet, the 30-point initial-meld rule. An unmelded player's
   first meld must be formed from tiles on their own rack; it cannot use tiles that were
@@ -259,8 +265,9 @@ The following describes the finished player interface so later steps stay consis
 - When the round ends, a round-summary popup above the rack shows the winner, the
   winner's gain, and every player's final score without covering the surrounding
   controls. It also shows **Start next round**, the acceptance count, and the 30-second
-  countdown once two players have accepted. Player cards also show the current score. Turn feedback from checks and
-  draws briefly appears above the rack as well.
+  countdown once two players have accepted. Player cards also show the current score.
+  Turn feedback from checks and draws briefly appears above the rack. A wrong-order run
+  is outlined in amber until corrected.
 - A player excluded from a running next round sees a **Join round** overlay and can draw
   up to 14 tiles from the current pool when joining.
 
@@ -287,7 +294,11 @@ The following describes the finished player interface so later steps stay consis
 - `POST /api/player/move` replaces the table and current player's rack with a new
   partition of the turn's tiles; `POST /api/player/check` validates, restores, and/or
   passes the turn; `POST /api/player/draw` restores, draws one pool tile, and passes the
-  turn.
+  turn. Check responses use `wrongOrder` for the first out-of-order check and
+  `wrongOrderPenalty` when the second check still has errors; player state exposes
+  `wrongOrderTileIds` while the special situation is active.
+- A wrong-order run remains a valid scoring set. The first check does not restore it;
+  the second check with errors restores, draws one tile when possible, and passes.
 - Session data is deleted when a new session is started or when the server restarts.
 - All administrative API routes (except login and the auth-status check) require a
   valid server-side admin session.
