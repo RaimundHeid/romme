@@ -1445,13 +1445,60 @@ fn table_tile_count(table: &[Vec<Tile>]) -> usize {
     table.iter().map(Vec::len).sum()
 }
 
-/// Split an invalid table set at valid set boundaries. A split is only made
-/// when every resulting set is itself valid and has at least three tiles.
+/// Split an invalid table set at valid set boundaries, then apply the stable
+/// table order: groups sort internally by black-red-blue-yellow; every set is
+/// sorted by its lowest number. Runs keep their internal sequence so a
+/// wrong-order run is still visible for correction.
 fn normalize_table(table: Vec<Vec<Tile>>) -> Vec<Vec<Tile>> {
-    table
+    let mut sets = table
         .into_iter()
         .flat_map(|set| partition_table_set(&set).unwrap_or_else(|| vec![set]))
-        .collect()
+        .collect::<Vec<_>>();
+
+    for set in &mut sets {
+        if set_is_group(set) {
+            set.sort_by_key(tile_color_order);
+        }
+    }
+    sets.sort_by_key(|set| set_lowest_number(set.as_slice()));
+    sets
+}
+
+fn tile_color_order(tile: &Tile) -> u8 {
+    match tile {
+        Tile::Number { color, .. } => match color {
+            TileColor::Black => 0,
+            TileColor::Red => 1,
+            TileColor::Blue => 2,
+            TileColor::Orange => 3,
+        },
+        Tile::Joker { .. } => 4,
+    }
+}
+
+fn set_lowest_number(set: &[Tile]) -> u8 {
+    set.iter()
+        .filter_map(|tile| match tile {
+            Tile::Number { value, .. } => Some(*value),
+            Tile::Joker { .. } => None,
+        })
+        .min()
+        .unwrap_or(u8::MAX)
+}
+
+fn set_is_group(set: &[Tile]) -> bool {
+    let naturals = set
+        .iter()
+        .filter_map(|tile| match tile {
+            Tile::Number { color, value, .. } => Some((*color, *value)),
+            Tile::Joker { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    if naturals.is_empty() {
+        return false;
+    }
+    let joker_count = set.len() - naturals.len();
+    validate_group(&naturals, joker_count, set.len()).is_some()
 }
 
 fn partition_table_set(set: &[Tile]) -> Option<Vec<Vec<Tile>>> {
@@ -2963,6 +3010,61 @@ mod tests {
     }
 
     #[test]
+    fn table_order_is_canonical_but_runs_keep_their_sequence() {
+        let group_12 = vec![
+            number("12r", TileColor::Red, 12),
+            number("12b", TileColor::Blue, 12),
+            number("12k", TileColor::Black, 12),
+        ];
+        let run_8 = vec![
+            number("9r", TileColor::Red, 9),
+            number("8r", TileColor::Red, 8),
+            number("10r", TileColor::Red, 10),
+        ];
+        let group_5 = vec![
+            number("5r", TileColor::Red, 5),
+            number("5b", TileColor::Blue, 5),
+            number("5o", TileColor::Orange, 5),
+            number("5k", TileColor::Black, 5),
+        ];
+        let group_3 = vec![
+            number("3b", TileColor::Blue, 3),
+            number("3r", TileColor::Red, 3),
+            number("3k", TileColor::Black, 3),
+        ];
+
+        let ordered = normalize_table(vec![group_12, run_8, group_5, group_3]);
+        let lowest = ordered
+            .iter()
+            .map(|set| set_lowest_number(set))
+            .collect::<Vec<_>>();
+        assert_eq!(lowest, vec![3, 5, 8, 12]);
+
+        let colors = ordered[1]
+            .iter()
+            .filter_map(|tile| match tile {
+                Tile::Number { color, .. } => Some(*color),
+                Tile::Joker { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            colors,
+            vec![
+                TileColor::Black,
+                TileColor::Red,
+                TileColor::Blue,
+                TileColor::Orange
+            ]
+        );
+
+        let run_ids = ordered[2]
+            .iter()
+            .map(|tile| tile.id().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(run_ids, vec!["9r", "8r", "10r"]);
+    }
+
+    #[test]
     fn validates_groups_runs_and_jokers() {
         let group = [
             number("10r", TileColor::Red, 10),
@@ -3588,9 +3690,14 @@ mod tests {
 
         let table = &session.round.as_ref().unwrap().table;
         assert_eq!(table.len(), 3);
-        assert_eq!(table[0].len(), 3);
-        assert_eq!(table[1].len(), 3);
-        assert!(table.iter().take(2).all(|set| validate_set(set).is_some()));
+        assert_eq!(table.iter().filter(|set| set.len() == 3).count(), 2);
+        assert_eq!(table.iter().filter(|set| set.len() == 1).count(), 1);
+        assert!(
+            table
+                .iter()
+                .filter(|set| set.len() == 3)
+                .all(|set| validate_set(set).is_some())
+        );
     }
 
     #[test]

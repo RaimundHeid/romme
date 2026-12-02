@@ -83,7 +83,9 @@ binary.
    of a run can split the row into two valid sets when both parts have at least three
    tiles; removing a middle tile splits the remainder similarly. Sets are re-packed into
    lines and only shrink when they cannot fit at rack size. The table is not re-arranged
-   during a drag.
+   during a drag. After a move, single-number groups are ordered internally as
+   black-red-blue-yellow, and all sets are ordered by their lowest number. The table fills
+   from the top left, completing each row before the next.
 8. The green check button validates every table set (groups, runs, Jokers) and the
    30-point initial meld. A run in the wrong order is marked in amber without restoring
    the turn and is remembered as the special “wrong order on checkout” situation. If the
