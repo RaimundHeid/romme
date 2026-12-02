@@ -32,6 +32,7 @@ const ADMIN_COOKIE_NAME: &str = "romme_admin";
 const ADMIN_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+const NEXT_ROUND_WINDOW: Duration = Duration::from_secs(30);
 const MAX_LOGIN_FAILURES: u32 = 5;
 const MAX_PASSWORD_CHARS: usize = 512;
 
@@ -213,6 +214,8 @@ struct Session {
     turn_order: Vec<Uuid>,
     next_starter_index: usize,
     start_votes: HashSet<Uuid>,
+    next_round_votes: HashSet<Uuid>,
+    next_round_deadline: Option<Instant>,
 }
 
 impl Session {
@@ -226,6 +229,8 @@ impl Session {
             turn_order: Vec::new(),
             next_starter_index: 0,
             start_votes: HashSet::new(),
+            next_round_votes: HashSet::new(),
+            next_round_deadline: None,
         }
     }
 
@@ -361,6 +366,8 @@ impl Session {
         }
 
         self.start_votes.clear();
+        self.next_round_votes.clear();
+        self.next_round_deadline = None;
         self.round = Some(Round {
             number: 1,
             participants,
@@ -376,10 +383,196 @@ impl Session {
         Ok(())
     }
 
+    /// Start the next round with the players who accepted the invitation.
+    /// One participant is enough: the round can start while others decide to
+    /// join later. Non-participants keep their session and scores.
+    fn start_next_round(&mut self, voters: &HashSet<Uuid>) -> Result<bool, ApiError> {
+        let (number, finished) = match self.round.as_ref() {
+            Some(round) => (round.number, round.winner_id.is_some()),
+            None => return Ok(false),
+        };
+        if !finished {
+            return Err(
+                ApiError::conflict("The current round has not finished yet.")
+                    .with_code("roundNotFinished"),
+            );
+        }
+
+        if self.turn_order.is_empty() {
+            self.sync_turn_order();
+        }
+        let participants = self
+            .turn_order
+            .iter()
+            .filter(|player_id| voters.contains(*player_id))
+            .copied()
+            .collect::<Vec<_>>();
+        if participants.is_empty() {
+            return Ok(false);
+        }
+
+        let order_len = self.turn_order.len();
+        let start_offset = self.next_starter_index % order_len;
+        let start_position = (0..order_len)
+            .map(|offset| (start_offset + offset) % order_len)
+            .find(|index| voters.contains(&self.turn_order[*index]))
+            .unwrap_or(0);
+        let first_player = self.turn_order[start_position];
+        self.next_starter_index = (start_position + 1) % order_len;
+
+        for player in &mut self.players {
+            player.rack.clear();
+            player.turn_rack_snapshot.clear();
+            player.has_initial_meld = false;
+        }
+
+        let mut deck = full_tile_set();
+        shuffle(&mut deck);
+        let mut deck = deck.into_iter();
+        for player_id in &participants {
+            let rack = deck.by_ref().take(14).collect::<Vec<_>>();
+            if let Some(player) = self
+                .players
+                .iter_mut()
+                .find(|player| player.id == *player_id)
+            {
+                player.rack = rack;
+            }
+        }
+        let pool = deck.collect::<Vec<_>>();
+
+        let first_rack_snapshot = self
+            .player(first_player)
+            .map(|player| rack_tile_ids(&player.rack))
+            .unwrap_or_default();
+        if let Some(player) = self
+            .players
+            .iter_mut()
+            .find(|player| player.id == first_player)
+        {
+            player.turn_rack_snapshot = first_rack_snapshot;
+        }
+
+        self.start_votes.clear();
+        self.next_round_votes.clear();
+        self.next_round_deadline = None;
+        self.round = Some(Round {
+            number: number + 1,
+            participants,
+            current_player_id: first_player,
+            turn_started_at: SystemTime::now(),
+            table: Vec::new(),
+            turn_table_snapshot: Vec::new(),
+            pool,
+            winner_id: None,
+            winner_gain: 0,
+        });
+        Ok(true)
+    }
+
+    /// Start the next round as soon as everyone has accepted, or with the
+    /// players who accepted when the 30-second window has elapsed. If nobody
+    /// accepted, the round waits for a first acceptance.
+    fn maybe_start_next_round(&mut self, now: Instant) -> bool {
+        let finished = self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some());
+        let Some(deadline) = self.next_round_deadline else {
+            return false;
+        };
+        if !finished || self.next_round_votes.is_empty() {
+            return false;
+        }
+
+        let everyone_agreed = self.next_round_votes.len() == self.players.len();
+        if !everyone_agreed && now < deadline {
+            return false;
+        }
+
+        let voters = self.next_round_votes.clone();
+        self.start_next_round(&voters).unwrap_or(false)
+    }
+
+    fn mark_next_round(&mut self, player_id: Uuid) -> Result<(), ApiError> {
+        if self.player(player_id).is_none() {
+            return Err(ApiError::not_found(
+                "This player is no longer registered for this session.",
+            )
+            .with_code("playerRemoved"));
+        }
+        let finished = self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some());
+        if !finished {
+            return Err(
+                ApiError::conflict("The current round has not finished yet.")
+                    .with_code("roundNotFinished"),
+            );
+        }
+
+        self.next_round_votes.insert(player_id);
+        self.maybe_start_next_round(Instant::now());
+        Ok(())
+    }
+
+    /// Let a player who skipped the next-round agreement join the active round.
+    fn join_current_round(&mut self, player_id: Uuid) -> Result<(), ApiError> {
+        let round = self
+            .round
+            .as_ref()
+            .ok_or_else(|| ApiError::conflict("There is no active round."))?;
+        if round.winner_id.is_some() {
+            return Err(
+                ApiError::conflict("This round is already complete.").with_code("roundFinished")
+            );
+        }
+        if round.participants.contains(&player_id) {
+            return Ok(());
+        }
+        if self.player(player_id).is_none() {
+            return Err(ApiError::not_found(
+                "This player is no longer registered for this session.",
+            )
+            .with_code("playerRemoved"));
+        }
+
+        let mut rack = Vec::new();
+        if let Some(round) = self.round.as_mut() {
+            for _ in 0..14 {
+                if let Some(tile) = round.pool.pop() {
+                    rack.push(tile);
+                }
+            }
+        }
+        if let Some(player) = self
+            .players
+            .iter_mut()
+            .find(|player| player.id == player_id)
+        {
+            player.rack = rack;
+            player.turn_rack_snapshot.clear();
+            player.has_initial_meld = false;
+        }
+        if let Some(round) = self.round.as_mut() {
+            round.participants.push(player_id);
+        }
+        if !self.turn_order.contains(&player_id) {
+            self.turn_order.push(player_id);
+        }
+        Ok(())
+    }
+
     /// Removes a player and keeps the round consistent. Returns true when the
     /// round had to be canceled because fewer than two players remain.
     fn remove_player(&mut self, player_id: Uuid) -> bool {
         self.start_votes.remove(&player_id);
+        self.next_round_votes.remove(&player_id);
+        let round_finished = self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some());
         let was_participant = self
             .round
             .as_ref()
@@ -421,6 +614,11 @@ impl Session {
             round.pool.append(&mut player.rack);
         }
         self.players.retain(|player| player.id != player_id);
+
+        if round_finished {
+            self.maybe_start_next_round(Instant::now());
+            return false;
+        }
 
         if self.round.is_none() && self.all_players_ready() {
             let _ = self.start_round();
@@ -980,6 +1178,8 @@ impl Session {
             round.winner_id = Some(winner_id);
             round.winner_gain = winner_gain;
         }
+        self.next_round_votes.clear();
+        self.next_round_deadline = Some(Instant::now() + NEXT_ROUND_WINDOW);
         winner_gain
     }
 
@@ -1313,6 +1513,15 @@ fn system_time_millis(time: SystemTime) -> u64 {
         .as_millis() as u64
 }
 
+fn seconds_until(deadline: Instant) -> u64 {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        0
+    } else {
+        remaining.as_millis().div_ceil(1000) as u64
+    }
+}
+
 fn elapsed_seconds(started_at: SystemTime) -> u64 {
     SystemTime::now()
         .duration_since(started_at)
@@ -1393,10 +1602,20 @@ struct PlayerStateResponse {
     player: PlayerSummaryView,
     players: Vec<ScoreboardPlayerView>,
     round: Option<PlayerRoundView>,
+    next_round: Option<NextRoundView>,
     start_ready: bool,
     ready_count: usize,
     player_count: usize,
     all_ready: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NextRoundView {
+    agreed: bool,
+    votes: usize,
+    player_count: usize,
+    seconds_remaining: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1429,6 +1648,7 @@ struct PlayerRoundView {
     turn_elapsed_seconds: u64,
     pool_tile_count: usize,
     is_current_player: bool,
+    is_participant: bool,
     finished: bool,
     winner_id: Option<Uuid>,
     winner_name: Option<String>,
@@ -1476,6 +1696,20 @@ struct PlayerStartRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlayerLeaveRequest {
+    session_id: Uuid,
+    player_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerNextRoundRequest {
+    session_id: Uuid,
+    player_id: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerJoinRoundRequest {
     session_id: Uuid,
     player_id: Uuid,
 }
@@ -1625,6 +1859,8 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/player/state", get(player_state))
         .route("/api/player/start", post(start_player_session))
+        .route("/api/player/next-round", post(next_round))
+        .route("/api/player/join", post(join_current_round))
         .route("/api/player/leave", post(leave_player_session))
         .route("/api/player/move", post(move_tiles))
         .route("/api/player/check", post(check_turn))
@@ -1791,7 +2027,10 @@ async fn admin_session(
     headers: HeaderMap,
 ) -> Json<AdminSessionResponse> {
     let base_url = state.base_url(&headers);
-    let server = state.inner.read().await;
+    let mut server = state.inner.write().await;
+    if let Some(session) = server.session.as_mut() {
+        session.maybe_start_next_round(Instant::now());
+    }
 
     Json(AdminSessionResponse {
         session: server
@@ -1928,16 +2167,23 @@ async fn player_state(
     State(state): State<AppState>,
     Query(query): Query<PlayerStateQuery>,
 ) -> Result<Json<PlayerStateResponse>, ApiError> {
-    let server = state.inner.read().await;
+    let mut server = state.inner.write().await;
     let session = server
         .session
-        .as_ref()
+        .as_mut()
         .filter(|session| session.id == query.session_id)
         .ok_or_else(|| {
             ApiError::not_found("This session is no longer active. Ask the host for a new QR code.")
                 .with_code("sessionEnded")
         })?;
 
+    if session.player(query.player_id).is_none() {
+        return Err(
+            ApiError::not_found("This player is no longer registered for this session.")
+                .with_code("playerRemoved"),
+        );
+    }
+    session.maybe_start_next_round(Instant::now());
     Ok(Json(player_state_response(session, query.player_id)?))
 }
 
@@ -2010,6 +2256,7 @@ fn player_state_response(
     let round_view = round.map(|round| {
         let finished = round.winner_id.is_some();
         let is_current_player = !finished && round.current_player_id == player_id;
+        let is_participant = round.participants.contains(&player_id);
         let current_player_name = session
             .player(round.current_player_id)
             .map(|player| player.name.clone())
@@ -2042,6 +2289,7 @@ fn player_state_response(
             },
             pool_tile_count: round.pool.len(),
             is_current_player,
+            is_participant,
             finished,
             winner_id: round.winner_id,
             winner_name: round
@@ -2056,6 +2304,17 @@ fn player_state_response(
         }
     });
 
+    let next_round = if round.is_some_and(|round| round.winner_id.is_some()) {
+        session.next_round_deadline.map(|deadline| NextRoundView {
+            agreed: session.next_round_votes.contains(&player_id),
+            votes: session.next_round_votes.len(),
+            player_count: session.players.len(),
+            seconds_remaining: seconds_until(deadline),
+        })
+    } else {
+        None
+    };
+
     Ok(PlayerStateResponse {
         session_id: session.id,
         player: PlayerSummaryView {
@@ -2065,11 +2324,46 @@ fn player_state_response(
         },
         players,
         round: round_view,
+        next_round,
         start_ready: session.start_votes.contains(&player_id),
         ready_count: session.start_votes.len(),
         player_count: session.players.len(),
         all_ready: session.all_players_ready(),
     })
+}
+
+async fn next_round(
+    State(state): State<AppState>,
+    Json(payload): Json<PlayerNextRoundRequest>,
+) -> Result<Json<PlayerStateResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    session.mark_next_round(payload.player_id)?;
+    Ok(Json(player_state_response(session, payload.player_id)?))
+}
+
+async fn join_current_round(
+    State(state): State<AppState>,
+    Json(payload): Json<PlayerJoinRoundRequest>,
+) -> Result<Json<PlayerStateResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    session.join_current_round(payload.player_id)?;
+    Ok(Json(player_state_response(session, payload.player_id)?))
 }
 
 async fn move_tiles(
@@ -2601,6 +2895,105 @@ mod tests {
         };
         server.expire_idle_session(Instant::now());
         assert!(server.session.is_some());
+    }
+
+    #[test]
+    fn next_round_starts_when_every_player_accepts() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.turn_order = vec![player_a, player_b];
+        session.next_starter_index = 1;
+        session.finish_round(player_a);
+        assert!(session.next_round_deadline.is_some());
+
+        session.mark_next_round(player_a).unwrap();
+        assert_eq!(session.round.as_ref().unwrap().number, 1);
+        session.mark_next_round(player_b).unwrap();
+
+        let round = session.round.as_ref().unwrap();
+        assert_eq!(round.number, 2);
+        assert!(round.winner_id.is_none());
+        assert_eq!(round.participants.len(), 2);
+        assert_eq!(session.next_round_votes.len(), 0);
+        assert!(session.next_round_deadline.is_none());
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 14);
+        assert_eq!(session.player(player_b).unwrap().rack.len(), 14);
+    }
+
+    #[test]
+    fn next_round_starts_at_the_deadline_with_only_accepting_players() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.turn_order = vec![player_a, player_b];
+        session.next_starter_index = 1;
+        session.finish_round(player_a);
+        session.mark_next_round(player_a).unwrap();
+
+        session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(session.maybe_start_next_round(Instant::now()));
+
+        let round = session.round.as_ref().unwrap();
+        assert_eq!(round.number, 2);
+        assert_eq!(round.participants, vec![player_a]);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 14);
+        assert!(session.player(player_b).unwrap().rack.is_empty());
+    }
+
+    #[test]
+    fn player_state_exposes_next_round_and_participation_flags() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.turn_order = vec![player_a, player_b];
+        session.finish_round(player_a);
+
+        let state = player_state_response(&session, player_a).unwrap();
+        let next = state.next_round.unwrap();
+        assert_eq!(next.votes, 0);
+        assert_eq!(next.player_count, 2);
+        assert!(!next.agreed);
+        assert!(next.seconds_remaining <= 30);
+        assert!(state.round.as_ref().unwrap().is_participant);
+
+        session.mark_next_round(player_a).unwrap();
+        let state = player_state_response(&session, player_a).unwrap();
+        assert!(state.next_round.unwrap().agreed);
+
+        session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
+        session.maybe_start_next_round(Instant::now());
+        let state_a = player_state_response(&session, player_a).unwrap();
+        let state_b = player_state_response(&session, player_b).unwrap();
+        assert!(state_a.round.as_ref().unwrap().is_participant);
+        assert!(!state_b.round.as_ref().unwrap().is_participant);
+        assert!(state_a.next_round.is_none());
+    }
+
+    #[test]
+    fn a_player_who_skipped_can_join_the_new_round_later() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.turn_order = vec![player_a, player_b];
+        session.finish_round(player_a);
+        session.mark_next_round(player_a).unwrap();
+        session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
+        session.maybe_start_next_round(Instant::now());
+
+        assert!(
+            !session
+                .round
+                .as_ref()
+                .unwrap()
+                .participants
+                .contains(&player_b)
+        );
+        session.join_current_round(player_b).unwrap();
+        assert_eq!(session.round.as_ref().unwrap().participants.len(), 2);
+        assert_eq!(session.player(player_b).unwrap().rack.len(), 14);
+    }
+
+    #[test]
+    fn a_next_round_does_not_start_without_any_acceptance() {
+        let (mut session, player_a, _) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.turn_order = vec![player_a];
+        session.finish_round(player_a);
+        session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(!session.maybe_start_next_round(Instant::now()));
+        assert_eq!(session.round.as_ref().unwrap().number, 1);
     }
 
     #[test]

@@ -189,8 +189,8 @@ a Joker left on a rack counts as 30 points.
   counts 30. The result is shown as a round-summary popup above the rack (inside the
   table column), so player cards, rack, sort buttons, pool, draw, and check controls are
   not covered. Player cards display the updated scores.
-- Deliberately not implemented yet: time limits and the flow for starting subsequent
-  rounds. Players now start the first round collectively. The random turn order and next-round starter position are already retained for when that flow is added.
+- Time limits during a turn are not implemented. The random turn order and next-round
+  starter position are retained for subsequent rounds.
 
 ### Step four — session lifetime and dynamic participation (done)
 
@@ -207,6 +207,25 @@ a Joker left on a rack counts as 30 points.
 - The player GUI has **Leave session** on both the welcome page and the game screen.
 - The public API and UI use **player** terminology. **Client** is reserved for the
   technical SPA/client-server sense, including the player and admin GUIs together.
+
+### Step five — subsequent rounds (done)
+
+- When a round ends, the result dialog shows **Start next round** for every present
+  player. Pressing it records acceptance; the button then shows a waiting state.
+- The next round starts immediately when every present player has accepted, or after a
+  30-second window with the players who accepted. The countdown starts when the round
+  ends. If nobody accepts, the result dialog remains open.
+- Players who did not accept are excluded from that round but remain in the session with
+  their scores. Their game view shows **Join round**. Joining later draws up to 14 tiles
+  from the current pool and keeps their existing score.
+- A subsequent round increments the round number, keeps scores and the session turn
+  order, and advances the starter to the next accepting participant. A next round may
+  start with one accepting player so the 30-second rule can always proceed; late joiners
+  can fill the remaining seats up to four.
+- The server exposes `POST /api/player/next-round` and `POST /api/player/join`. Player
+  state includes `round.isParticipant` and `nextRound` with acceptance count,
+  player count, and seconds remaining. Deadline expiry is checked lazily on player
+  state and admin session requests, like the session idle timeout.
 
 ## Player interface — target behaviour
 
@@ -237,8 +256,11 @@ The following describes the finished player interface so later steps stay consis
   provided every resulting set is valid and has at least three tiles.
 - When the round ends, a round-summary popup above the rack shows the winner, the
   winner's gain, and every player's final score without covering the surrounding
-  controls. Player cards also show the current score. Turn feedback from checks and
+  controls. It also shows **Start next round**, the acceptance count, and a 30-second
+  countdown. Player cards also show the current score. Turn feedback from checks and
   draws briefly appears above the rack as well.
+- A player excluded from a running next round sees a **Join round** overlay and can draw
+  up to 14 tiles from the current pool when joining.
 
 ## Technical conventions
 
@@ -251,6 +273,11 @@ The following describes the finished player interface so later steps stay consis
 - `POST /api/player/leave` removes the player and returns their rack tiles to the pool.
   A player who joins mid-round calls the normal registration endpoint and draws from the
   current pool.
+- `POST /api/player/next-round` records next-round acceptance. When every player accepts,
+  or when the 30-second window has elapsed, the server starts with the accepting players.
+  `POST /api/player/join` lets an excluded player join the active round later.
+- A next round uses only accepting players; non-participants keep their session slot and
+  scores and may join later. The first round still requires two to four players.
 - All player/admin API calls refresh the four-hour idle timer. The session is cleared
   lazily on the first API call after the timeout.
 - `POST /api/player/move` replaces the table and current player's rack with a new

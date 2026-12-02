@@ -2130,6 +2130,12 @@
               <h2 id="round-summary-title"></h2>
               <p class="round-summary-copy" id="round-summary-copy"></p>
               <div class="game-final-scores" id="round-summary-scores" hidden></div>
+              <div class="next-round-block" id="next-round-block" hidden>
+                <button class="btn btn-primary btn-wide" id="start-next-round" type="button">
+                  <span id="start-next-round-label">Start next round</span>
+                </button>
+                <p class="next-round-status" id="next-round-status"></p>
+              </div>
             </div>
           </section>
 
@@ -2169,6 +2175,10 @@
                 <span id="overlay-start-round-label">${t("player.startSession")}</span>
               </button>
               <p class="game-overlay-status" id="overlay-start-round-status" hidden></p>
+              <button class="btn btn-primary game-overlay-start" id="overlay-join-round" type="button" hidden>
+                ${t("game.joinRoundButton")}
+              </button>
+              <p class="game-overlay-status" id="overlay-join-round-status" hidden></p>
             </div>
           </div>
         </main>
@@ -2251,6 +2261,10 @@
       roundSummaryTitle: document.getElementById("round-summary-title"),
       roundSummaryCopy: document.getElementById("round-summary-copy"),
       roundSummaryScores: document.getElementById("round-summary-scores"),
+      nextRoundBlock: document.getElementById("next-round-block"),
+      startNextRound: document.getElementById("start-next-round"),
+      startNextRoundLabel: document.getElementById("start-next-round-label"),
+      nextRoundStatus: document.getElementById("next-round-status"),
       rack: document.getElementById("rack"),
       rackArea: document.getElementById("rack-area"),
       gameRoundChip: document.getElementById("game-round-chip"),
@@ -2270,6 +2284,8 @@
       overlayStartRound: document.getElementById("overlay-start-round"),
       overlayStartRoundLabel: document.getElementById("overlay-start-round-label"),
       overlayStartRoundStatus: document.getElementById("overlay-start-round-status"),
+      overlayJoinRound: document.getElementById("overlay-join-round"),
+      overlayJoinRoundStatus: document.getElementById("overlay-join-round-status"),
     };
 
     let disposed = false;
@@ -2356,6 +2372,8 @@
       refs.overlayCopy.textContent = copy;
       refs.overlayStartRound.hidden = true;
       refs.overlayStartRoundStatus.hidden = true;
+      refs.overlayJoinRound.hidden = true;
+      refs.overlayJoinRoundStatus.hidden = true;
       renderFinalScores(refs.overlayScores, scores);
     }
 
@@ -2366,6 +2384,8 @@
       refs.overlayScores.hidden = true;
       refs.overlayStartRound.hidden = true;
       refs.overlayStartRoundStatus.hidden = true;
+      refs.overlayJoinRound.hidden = true;
+      refs.overlayJoinRoundStatus.hidden = true;
     }
 
     function showRoundSummary({ title, copy, scores }) {
@@ -2381,6 +2401,7 @@
       refs.roundSummary.hidden = true;
       refs.roundSummaryScores.replaceChildren();
       refs.roundSummaryScores.hidden = true;
+      refs.nextRoundBlock.hidden = true;
     }
 
     function updateClockText() {
@@ -3244,6 +3265,58 @@
       window.location.assign("/player/register");
     }
 
+    async function startNextRound() {
+      if (!data?.nextRound || data.nextRound.agreed) return;
+      refs.startNextRound.disabled = true;
+
+      try {
+        const state = await requestJson("/api/player/next-round", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            playerId: saved.playerId,
+          }),
+        });
+        if (disposed) return;
+        applyState(state);
+        render();
+      } catch (error) {
+        if (disposed) return;
+        if (error.status === 404 || error.status === 409) {
+          refresh({ quiet: true });
+          return;
+        }
+        showToast(t("game.nextRoundError"), "error");
+        updateNextRoundControls();
+      }
+    }
+
+    async function joinRound() {
+      if (!data?.round || data.round.isParticipant) return;
+      refs.overlayJoinRound.disabled = true;
+
+      try {
+        const state = await requestJson("/api/player/join", {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId,
+            playerId: saved.playerId,
+          }),
+        });
+        if (disposed) return;
+        applyState(state);
+        render();
+      } catch (error) {
+        if (disposed) return;
+        if (error.status === 404 || error.status === 409) {
+          refresh({ quiet: true });
+          return;
+        }
+        showToast(t("game.joinRoundError"), "error");
+        refs.overlayJoinRound.disabled = false;
+      }
+    }
+
     async function startRoundFromGame() {
       if (!data || data.round || isSaving || isChecking) return;
       refs.overlayStartRound.disabled = true;
@@ -3465,6 +3538,42 @@
       }
     }
 
+    function updateNextRoundControls() {
+      const info = data?.nextRound;
+      if (!data?.round?.finished || !info) {
+        refs.nextRoundBlock.hidden = true;
+        return;
+      }
+
+      refs.nextRoundBlock.hidden = false;
+      refs.startNextRound.disabled = info.agreed;
+      refs.startNextRoundLabel.textContent = info.agreed
+        ? t("game.nextRoundWaitingButton")
+        : t("game.startNextRound");
+      if (!info.agreed && info.secondsRemaining <= 0) {
+        refs.nextRoundStatus.textContent = t("game.nextRoundExpiredStatus");
+      } else {
+        refs.nextRoundStatus.textContent = t(
+          info.agreed ? "game.nextRoundReadyStatus" : "game.nextRoundStatus",
+          {
+            votes: info.votes,
+            count: info.playerCount,
+            seconds: info.secondsRemaining,
+          },
+        );
+      }
+    }
+
+    function updateJoinRoundControl() {
+      const round = data?.round;
+      const show = Boolean(round && !round.finished && !round.isParticipant);
+      refs.overlayJoinRound.hidden = !show;
+      refs.overlayJoinRoundStatus.hidden = !show;
+      if (show) {
+        refs.overlayJoinRoundStatus.textContent = t("game.joinRoundStatus");
+      }
+    }
+
     function updateOverlay() {
       const round = data?.round;
 
@@ -3483,6 +3592,7 @@
             isWinner: player.isWinner,
           })),
         });
+        updateNextRoundControls();
         return;
       }
 
@@ -3496,6 +3606,17 @@
           icon: ICONS.clock,
         });
         updateLobbyStartControl();
+        return;
+      }
+
+      if (!round.isParticipant) {
+        showGameOverlay({
+          kicker: t("game.joinRoundKicker"),
+          title: t("game.joinRoundTitle"),
+          copy: t("game.joinRoundCopy"),
+          icon: ICONS.player,
+        });
+        updateJoinRoundControl();
         return;
       }
 
@@ -3637,6 +3758,8 @@
     refs.drawButton.addEventListener("click", drawTile);
     refs.leaveSession.addEventListener("click", leaveSession);
     refs.overlayStartRound.addEventListener("click", startRoundFromGame);
+    refs.overlayJoinRound.addEventListener("click", joinRound);
+    refs.startNextRound.addEventListener("click", startNextRound);
     refs.rack.addEventListener("pointerdown", onTilePointerDown);
     refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
 
