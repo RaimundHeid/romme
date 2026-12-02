@@ -3550,7 +3550,17 @@
       refs.startNextRoundLabel.textContent = info.agreed
         ? t("game.nextRoundWaitingButton")
         : t("game.startNextRound");
-      if (!info.agreed && info.secondsRemaining <= 0) {
+      if (info.votes < 2) {
+        refs.nextRoundStatus.textContent = t(
+          info.agreed
+            ? "game.nextRoundNeedTwoReadyStatus"
+            : "game.nextRoundNeedTwoStatus",
+          {
+            votes: info.votes,
+            count: info.playerCount,
+          },
+        );
+      } else if (!info.agreed && info.secondsRemaining != null && info.secondsRemaining <= 0) {
         refs.nextRoundStatus.textContent = t("game.nextRoundExpiredStatus");
       } else {
         refs.nextRoundStatus.textContent = t(
@@ -3558,7 +3568,7 @@
           {
             votes: info.votes,
             count: info.playerCount,
-            seconds: info.secondsRemaining,
+            seconds: info.secondsRemaining ?? 0,
           },
         );
       }

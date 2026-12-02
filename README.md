@@ -105,15 +105,17 @@ binary.
     returns the player's rack tiles to the pool, removes their roster entry and score, and
     passes the turn on if they were the current player.
 12. When a round ends, the result dialog shows **Start next round**. Every present player
-    can accept. The next round starts immediately when all present players have accepted,
-    or with the players who accepted after 30 seconds. Players who did not accept are not
-    participants, but stay in the session and can join the running round later; they then
-    draw up to 14 tiles from the current pool and keep their existing score. If nobody
-    accepts, the result dialog remains until someone starts the next round.
+    can accept, but at least two acceptances are required. Once the second player accepts,
+    the 30-second window for the remaining players begins. The next round starts
+    immediately when all present players have accepted, or with the accepting players when
+    that window ends. Players who did not accept are not participants, but stay in the
+    session and can join the running round later; they then draw up to 14 tiles from the
+    current pool and keep their existing score. If fewer than two players accept, the
+    result dialog remains open.
 13. A subsequent round keeps the session scores and turn order, increments the round
-    number, and advances the starting player to the next participant in the kept turn
-    order. A next round may start with one accepting player; that player is joined by
-    others who later press **Join round**.
+    number, and advances the starting player to the next accepting participant in the kept
+    turn order. Skipped players can join the running round later up to the four-player
+    session cap.
 14. Session data is held only in RAM. Restarting the server clears the session. A session
     with no player or admin API activity for four hours expires; the next API call clears
     it and the player or admin sees the normal session-ended state. Starting a new session
@@ -199,7 +201,7 @@ to an untrusted network.
 | `GET` | `/api/player/register/session/<uuid>` | Validate that a registration session is still active. Pass `?playerId=<uuid>` to also verify that the player is still registered. |
 | `POST` | `/api/player/register` | Register a player with `{ "sessionId", "playerId", "name" }`. |
 | `POST` | `/api/player/start` | Record a player's Start-round vote; starts the round automatically when every present player has voted. |
-| `POST` | `/api/player/next-round` | Accept the invitation to start the next round. Starts it immediately when every present player has accepted, or after the 30-second window with the accepting players. |
+| `POST` | `/api/player/next-round` | Accept the invitation to start the next round. Requires at least two acceptances; the 30-second window starts with the second acceptance. Starts immediately when every present player has accepted, or with the accepting players when the window ends. |
 | `POST` | `/api/player/join` | Let a player who skipped the next round join the running round and draw from the pool. |
 | `POST` | `/api/player/leave` | Remove a player from the session and return their rack tiles to the pool. |
 | `GET` | `/api/player/state?sessionId=<uuid>&playerId=<uuid>` | Game state for one player: roster, turn clock, pool count, table, readiness, and that player's private rack. |
@@ -256,8 +258,9 @@ meld and Joker validation (including 12-13-Joker runs and mixed colours), random
 turn order and next-round starter rotation, automatic splitting of runs at valid
 boundaries, turn passing, no-play checks that draw from the pool, drawing (including
 without a move, after a failed check, and from an empty pool), round-end scoring
-including Joker values, all-present Start-round readiness, next-round acceptance and the
-30-second timeout, skipped-player late joining, mid-round joining from the pool, leaving
+including Joker values, all-present Start-round readiness, two-player next-round
+acceptance and the 30-second timeout after the second acceptance, skipped-player late
+joining, mid-round joining from the pool, leaving
 a running round and returning rack tiles, the four-hour idle timeout, removal during a
 round, round cancellation, QR generation, and SPA asset delivery including the
 English/German translation catalog.

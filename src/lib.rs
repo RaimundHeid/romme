@@ -407,7 +407,7 @@ impl Session {
             .filter(|player_id| voters.contains(*player_id))
             .copied()
             .collect::<Vec<_>>();
-        if participants.is_empty() {
+        if participants.len() < 2 {
             return Ok(false);
         }
 
@@ -478,15 +478,30 @@ impl Session {
             .round
             .as_ref()
             .is_some_and(|round| round.winner_id.is_some());
-        let Some(deadline) = self.next_round_deadline else {
+        if !finished {
             return false;
-        };
-        if !finished || self.next_round_votes.is_empty() {
+        }
+
+        if self.next_round_votes.len() < 2 {
+            self.next_round_deadline = None;
             return false;
         }
 
         let everyone_agreed = self.next_round_votes.len() == self.players.len();
-        if !everyone_agreed && now < deadline {
+        if everyone_agreed {
+            let voters = self.next_round_votes.clone();
+            return self.start_next_round(&voters).unwrap_or(false);
+        }
+
+        let deadline = match self.next_round_deadline {
+            Some(deadline) => deadline,
+            None => {
+                let deadline = now + NEXT_ROUND_WINDOW;
+                self.next_round_deadline = Some(deadline);
+                deadline
+            }
+        };
+        if now < deadline {
             return false;
         }
 
@@ -1179,7 +1194,7 @@ impl Session {
             round.winner_gain = winner_gain;
         }
         self.next_round_votes.clear();
-        self.next_round_deadline = Some(Instant::now() + NEXT_ROUND_WINDOW);
+        self.next_round_deadline = None;
         winner_gain
     }
 
@@ -1615,7 +1630,7 @@ struct NextRoundView {
     agreed: bool,
     votes: usize,
     player_count: usize,
-    seconds_remaining: u64,
+    seconds_remaining: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2305,11 +2320,11 @@ fn player_state_response(
     });
 
     let next_round = if round.is_some_and(|round| round.winner_id.is_some()) {
-        session.next_round_deadline.map(|deadline| NextRoundView {
+        Some(NextRoundView {
             agreed: session.next_round_votes.contains(&player_id),
             votes: session.next_round_votes.len(),
             player_count: session.players.len(),
-            seconds_remaining: seconds_until(deadline),
+            seconds_remaining: session.next_round_deadline.map(seconds_until),
         })
     } else {
         None
@@ -2703,6 +2718,20 @@ mod tests {
         (session, player_a, player_b)
     }
 
+    fn add_test_player(session: &mut Session, name: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        session.players.push(PlayerRecord {
+            id,
+            name: name.to_owned(),
+            score: 0,
+            rack: Vec::new(),
+            turn_rack_snapshot: Vec::new(),
+            has_initial_meld: false,
+        });
+        session.turn_order.push(id);
+        id
+    }
+
     #[test]
     fn validates_groups_runs_and_jokers() {
         let group = [
@@ -2903,10 +2932,11 @@ mod tests {
         session.turn_order = vec![player_a, player_b];
         session.next_starter_index = 1;
         session.finish_round(player_a);
-        assert!(session.next_round_deadline.is_some());
+        assert!(session.next_round_deadline.is_none());
 
         session.mark_next_round(player_a).unwrap();
         assert_eq!(session.round.as_ref().unwrap().number, 1);
+        assert!(session.next_round_deadline.is_none());
         session.mark_next_round(player_b).unwrap();
 
         let round = session.round.as_ref().unwrap();
@@ -2920,47 +2950,75 @@ mod tests {
     }
 
     #[test]
-    fn next_round_starts_at_the_deadline_with_only_accepting_players() {
+    fn next_round_starts_at_the_deadline_after_two_acceptances() {
         let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
         session.turn_order = vec![player_a, player_b];
+        let player_c = add_test_player(&mut session, "Linus");
         session.next_starter_index = 1;
         session.finish_round(player_a);
+
         session.mark_next_round(player_a).unwrap();
+        assert!(session.next_round_deadline.is_none());
+        session.mark_next_round(player_b).unwrap();
+        assert!(session.next_round_deadline.is_some());
+        assert_eq!(session.round.as_ref().unwrap().number, 1);
 
         session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
         assert!(session.maybe_start_next_round(Instant::now()));
 
         let round = session.round.as_ref().unwrap();
         assert_eq!(round.number, 2);
-        assert_eq!(round.participants, vec![player_a]);
+        assert_eq!(round.participants, vec![player_a, player_b]);
         assert_eq!(session.player(player_a).unwrap().rack.len(), 14);
-        assert!(session.player(player_b).unwrap().rack.is_empty());
+        assert_eq!(session.player(player_b).unwrap().rack.len(), 14);
+        assert!(session.player(player_c).unwrap().rack.is_empty());
+    }
+
+    #[test]
+    fn one_acceptance_does_not_start_a_next_round() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        session.turn_order = vec![player_a, player_b];
+        add_test_player(&mut session, "Linus");
+        session.finish_round(player_a);
+        session.mark_next_round(player_a).unwrap();
+        session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
+        assert!(!session.maybe_start_next_round(Instant::now()));
+        assert_eq!(session.round.as_ref().unwrap().number, 1);
     }
 
     #[test]
     fn player_state_exposes_next_round_and_participation_flags() {
         let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
         session.turn_order = vec![player_a, player_b];
+        let player_c = add_test_player(&mut session, "Linus");
         session.finish_round(player_a);
 
         let state = player_state_response(&session, player_a).unwrap();
         let next = state.next_round.unwrap();
         assert_eq!(next.votes, 0);
-        assert_eq!(next.player_count, 2);
+        assert_eq!(next.player_count, 3);
         assert!(!next.agreed);
-        assert!(next.seconds_remaining <= 30);
+        assert!(next.seconds_remaining.is_none());
         assert!(state.round.as_ref().unwrap().is_participant);
 
         session.mark_next_round(player_a).unwrap();
         let state = player_state_response(&session, player_a).unwrap();
-        assert!(state.next_round.unwrap().agreed);
+        let next = state.next_round.unwrap();
+        assert!(next.agreed);
+        assert!(next.seconds_remaining.is_none());
+
+        session.mark_next_round(player_b).unwrap();
+        let state = player_state_response(&session, player_c).unwrap();
+        assert!(state.next_round.unwrap().seconds_remaining.is_some());
 
         session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
         session.maybe_start_next_round(Instant::now());
         let state_a = player_state_response(&session, player_a).unwrap();
         let state_b = player_state_response(&session, player_b).unwrap();
+        let state_c = player_state_response(&session, player_c).unwrap();
         assert!(state_a.round.as_ref().unwrap().is_participant);
-        assert!(!state_b.round.as_ref().unwrap().is_participant);
+        assert!(state_b.round.as_ref().unwrap().is_participant);
+        assert!(!state_c.round.as_ref().unwrap().is_participant);
         assert!(state_a.next_round.is_none());
     }
 
@@ -2968,8 +3026,10 @@ mod tests {
     fn a_player_who_skipped_can_join_the_new_round_later() {
         let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
         session.turn_order = vec![player_a, player_b];
+        let player_c = add_test_player(&mut session, "Linus");
         session.finish_round(player_a);
         session.mark_next_round(player_a).unwrap();
+        session.mark_next_round(player_b).unwrap();
         session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
         session.maybe_start_next_round(Instant::now());
 
@@ -2979,11 +3039,11 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .participants
-                .contains(&player_b)
+                .contains(&player_c)
         );
-        session.join_current_round(player_b).unwrap();
-        assert_eq!(session.round.as_ref().unwrap().participants.len(), 2);
-        assert_eq!(session.player(player_b).unwrap().rack.len(), 14);
+        session.join_current_round(player_c).unwrap();
+        assert_eq!(session.round.as_ref().unwrap().participants.len(), 3);
+        assert_eq!(session.player(player_c).unwrap().rack.len(), 14);
     }
 
     #[test]
