@@ -2305,6 +2305,8 @@
     let isChecking = false;
     let stateRevision = 0;
     let lastTableLayoutSignature = null;
+    let lastTurnFlashKey = null;
+    let turnFlashTimer = null;
 
     function stopPolling() {
       if (pollTimer !== null) {
@@ -2325,6 +2327,7 @@
       stopPolling();
       stopClock();
       cleanupDrag();
+      window.clearTimeout(turnFlashTimer);
       document.body.style.removeProperty("--game-toast-bottom");
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("resize", onResize);
@@ -2783,6 +2786,28 @@
       document.querySelectorAll(".game-tile").forEach((tile) => {
         tile.classList.toggle("is-wrong-order", wrong.has(tile.dataset.tileId));
       });
+    }
+
+    function flashTurnStart() {
+      const round = data?.round;
+      if (!round || round.finished) return;
+
+      const key = `${round.number}:${round.turnStartedAt}`;
+      if (key === lastTurnFlashKey) return;
+      lastTurnFlashKey = key;
+
+      window.clearTimeout(turnFlashTimer);
+      const tableTiles = refs.tableSets.querySelectorAll(".game-tile");
+      tableTiles.forEach((tile) => tile.classList.remove("is-turn-start"));
+      // Restart the animation when a new turn begins.
+      void refs.tableSets.offsetWidth;
+      tableTiles.forEach((tile) => tile.classList.add("is-turn-start"));
+      turnFlashTimer = window.setTimeout(() => {
+        refs.tableSets
+          .querySelectorAll(".game-tile.is-turn-start")
+          .forEach((tile) => tile.classList.remove("is-turn-start"));
+        turnFlashTimer = null;
+      }, 1000);
     }
 
     function renderTableHint() {
@@ -3695,6 +3720,7 @@
       renderRack();
       renderTable();
       applyWrongOrderMarks();
+      flashTurnStart();
       renderTableHint();
       updateCheckButton();
       updateOverlay();

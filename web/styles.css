@@ -4530,6 +4530,26 @@ a {
   animation: invalid-tile 300ms ease-in-out 3;
 }
 
+.game-tile.is-turn-start {
+  z-index: 4;
+  animation: turn-start-tile 333ms ease-in-out 3;
+}
+
+@keyframes turn-start-tile {
+  0%,
+  100% {
+    box-shadow:
+      0 2px 0 #b9ad95,
+      0 6px 10px rgba(0, 0, 0, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(255, 255, 255, 0.96),
+      0 0 22px rgba(255, 255, 255, 0.85),
+      0 6px 10px rgba(0, 0, 0, 0.22);
+  }
+}
+
 @keyframes invalid-tile {
   0%,
   100% {

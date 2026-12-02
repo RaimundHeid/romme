@@ -267,7 +267,8 @@ The following describes the finished player interface so later steps stay consis
   controls. It also shows **Start next round**, the acceptance count, and the 30-second
   countdown once two players have accepted. Player cards also show the current score.
   Turn feedback from checks and draws briefly appears above the rack. A wrong-order run
-  is outlined in amber until corrected.
+  is outlined in amber until corrected. When a new turn starts, every tile on the table
+  briefly pulses with a white border for one second.
 - A player excluded from a running next round sees a **Join round** overlay and can draw
   up to 14 tiles from the current pool when joining.
 
