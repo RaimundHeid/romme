@@ -3160,6 +3160,95 @@
       cleanupDrag();
     }
 
+    const TABLE_COLOR_ORDER = { black: 0, red: 1, blue: 2, orange: 3 };
+
+    function fitAsGroup(tiles) {
+      if (tiles.length === 0 || tiles.length > 4) {
+        return null;
+      }
+
+      const naturals = tiles.filter((entry) => entry.kind !== "joker");
+      if (naturals.length > 0) {
+        const value = naturals[0].value;
+        const colors = new Set();
+        for (const entry of naturals) {
+          if (entry.value !== value || colors.has(entry.color)) {
+            return null;
+          }
+          colors.add(entry.color);
+        }
+      }
+
+      return [...tiles].sort((left, right) => {
+        const leftOrder =
+          left.kind === "joker" ? 4 : TABLE_COLOR_ORDER[left.color];
+        const rightOrder =
+          right.kind === "joker" ? 4 : TABLE_COLOR_ORDER[right.color];
+        return leftOrder - rightOrder;
+      });
+    }
+
+    function fitAsRun(tiles) {
+      if (tiles.length === 0 || tiles.length > 13) {
+        return null;
+      }
+
+      const naturals = tiles
+        .filter((entry) => entry.kind !== "joker")
+        .sort((left, right) => left.value - right.value);
+      const jokers = tiles.filter((entry) => entry.kind === "joker");
+
+      if (naturals.length === 0) {
+        return [...tiles];
+      }
+
+      const color = naturals[0].color;
+      for (let index = 0; index < naturals.length; index += 1) {
+        if (naturals[index].color !== color) {
+          return null;
+        }
+        if (index > 0 && naturals[index].value === naturals[index - 1].value) {
+          return null;
+        }
+      }
+
+      const min = naturals[0].value;
+      const max = naturals[naturals.length - 1].value;
+      const span = max - min + 1;
+      if (span > tiles.length) {
+        return null;
+      }
+
+      const ordered = [];
+      let jokerIndex = 0;
+      for (let index = 0; index < naturals.length; index += 1) {
+        if (index > 0) {
+          const gap = naturals[index].value - naturals[index - 1].value - 1;
+          for (let step = 0; step < gap; step += 1) {
+            if (jokerIndex >= jokers.length) {
+              return null;
+            }
+            ordered.push(jokers[jokerIndex]);
+            jokerIndex += 1;
+          }
+        }
+        ordered.push(naturals[index]);
+      }
+
+      const remaining = jokers.slice(jokerIndex);
+      const appendCount = Math.min(remaining.length, 13 - max);
+      const prependCount = remaining.length - appendCount;
+      const leading = remaining.slice(0, prependCount);
+      const trailing = remaining.slice(prependCount);
+
+      return [...leading, ...ordered, ...trailing];
+    }
+
+    function fitAndOrderSet(existingSet, tile) {
+      const candidate = [...existingSet, tile];
+      return fitAsRun(candidate) ?? fitAsGroup(candidate);
+    }
+
     function applyDrop(source, target) {
       if (!data?.round || isSaving || isChecking) return;
 
@@ -3192,13 +3281,21 @@
       if (target.kind === "table-tile") {
         const location = tableLocation(newTable, target.tileId);
         if (!location) return;
-        const insertAt =
-          location.tileIndex + (target.side === "after" ? 1 : 0);
-        newTable[location.setIndex].splice(insertAt, 0, tile);
+        const orderedSet = fitAndOrderSet(newTable[location.setIndex], tile);
+        if (orderedSet) {
+          newTable[location.setIndex] = orderedSet;
+        } else {
+          newTable.push([tile]);
+        }
       } else if (target.kind === "table-set") {
         const location = tableLocation(newTable, target.anchorTileId);
         if (!location) return;
-        newTable[location.setIndex].push(tile);
+        const orderedSet = fitAndOrderSet(newTable[location.setIndex], tile);
+        if (orderedSet) {
+          newTable[location.setIndex] = orderedSet;
+        } else {
+          newTable.push([tile]);
+        }
       } else if (target.kind === "table-empty") {
         newTable.push([tile]);
       } else if (target.kind === "rack-tile") {

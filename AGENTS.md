@@ -151,7 +151,8 @@ a Joker left on a rack counts as 30 points.
 
 - A player can drag a single tile from the rack to the table, between table tiles, or
   back to their rack. Table tiles form horizontal sets. Dropping on or just beside a
-  table tile inserts the tile beside it (left/right by pointer position); dropping
+  table tile adds the moved tile to that set and orders the set if it fits (as a run or
+  group); otherwise the tile is placed on the table as a single-tile set. Dropping
   farther into empty table space starts a new set. Tiles snap together into sets with a
   small gap; separate sets have a larger gap.
 - The player may only take back tiles that were on their rack at the start of the turn.
