@@ -4136,7 +4136,7 @@ a {
 
 .table-hint {
   position: absolute;
-  top: 14px;
+  bottom: 14px;
   left: 50%;
   z-index: 3;
   padding: 6px 11px;
@@ -5002,7 +5002,7 @@ a {
   }
 
   .table-hint {
-    top: 8px;
+    bottom: 8px;
     max-width: calc(100% - 20px);
     font-size: 8px;
   }
