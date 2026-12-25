@@ -120,6 +120,7 @@
 
   const ICONS = {
     plus: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    restore: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 14 4 9l5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     scan: '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M11 5H7a2 2 0 0 0-2 2v4M21 5h4a2 2 0 0 1 2 2v4M11 27H7a2 2 0 0 1-2-2v-4M21 27h4a2 2 0 0 0 2-2v-4M9 16h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     arrow: '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4 10h11M11 6l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -2145,7 +2146,7 @@
                 <span class="pool-icon" aria-hidden="true">${ICONS.tileStack}</span>
                 <span class="pool-copy"><span>${t("game.pool")}</span><strong id="pool-count">–</strong></span>
               </div>
-              <button class="draw-button" id="draw-tile" type="button" aria-label="${t("game.drawTile")}" title="${t("game.drawTile")}" hidden>${ICONS.plus}</button>
+              <button class="draw-button" id="draw-tile" type="button" aria-label="${t("game.restoreTurn")}" title="${t("game.restoreTurn")}" hidden>${ICONS.restore}</button>
               <button class="turn-check" id="turn-check" type="button" aria-label="${t("game.finishTurn")}" hidden>${ICONS.check}</button>
             </div>
           </aside>
@@ -2867,8 +2868,7 @@
         !show ||
         isChecking ||
         isSaving ||
-        isDragging ||
-        (round?.poolTileCount ?? 0) <= 0;
+        isDragging;
       refs.drawButton.setAttribute(
         "aria-busy",
         isSaving ? "true" : "false",
@@ -3767,17 +3767,13 @@
       }
     }
 
-    async function drawTile() {
+    async function restoreTurn() {
       if (
         !data?.round?.isCurrentPlayer ||
         isChecking ||
         isSaving ||
         isDragging
       ) {
-        return;
-      }
-      if ((data.round.poolTileCount ?? 0) <= 0) {
-        showToast(t("game.poolEmpty"), "info");
         return;
       }
 
@@ -3787,7 +3783,7 @@
       updateCheckButton();
 
       try {
-        const result = await requestJson("/api/player/draw", {
+        const result = await requestJson("/api/player/restore", {
           method: "POST",
           body: JSON.stringify({
             sessionId,
@@ -3797,24 +3793,14 @@
         if (disposed) return;
 
         applyState(result.state);
-        showToast(
-          t("game.drewTile", {
-            tile: tileLabel(result.drawnTile),
-            name: result.state.round?.currentPlayerName ?? "",
-          }),
-          "success",
-        );
+        document
+          .querySelectorAll(".game-tile.is-invalid")
+          .forEach((tile) => tile.classList.remove("is-invalid"));
+        showToast(t("game.restoredTurn"), "info");
       } catch (error) {
         if (disposed) return;
         isSaving = false;
-        showToast(
-          t(
-            error.payload?.code === "poolEmpty"
-              ? "game.poolEmpty"
-              : "game.drawError",
-          ),
-          "error",
-        );
+        showToast(t("game.restoreError"), "error");
         await refresh({ quiet: true });
       } finally {
         if (!disposed) {
@@ -4101,7 +4087,7 @@
     });
 
     refs.turnCheck.addEventListener("click", checkTurn);
-    refs.drawButton.addEventListener("click", drawTile);
+    refs.drawButton.addEventListener("click", restoreTurn);
     refs.leaveSession.addEventListener("click", leaveSession);
     refs.overlayStartRound.addEventListener("click", startRoundFromGame);
     refs.overlayJoinRound.addEventListener("click", joinRound);

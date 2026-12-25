@@ -984,6 +984,41 @@ impl Session {
         Ok(tile)
     }
 
+    /// Restore the table and the current player's rack to the state they had at
+    /// the start of the turn without drawing a tile or passing the turn.
+    fn restore_turn(&mut self, player_id: Uuid) -> Result<(), ApiError> {
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.winner_id.is_some())
+        {
+            return Err(
+                ApiError::conflict("The round is already complete.").with_code("roundFinished")
+            );
+        }
+
+        let current_player_id = self
+            .round
+            .as_ref()
+            .ok_or_else(|| ApiError::conflict("There is no active round."))?
+            .current_player_id;
+
+        if current_player_id != player_id {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "It is not your turn.")
+                .with_code("notYourTurn"));
+        }
+        if self.player(player_id).is_none() {
+            return Err(ApiError::not_found(
+                "This player is no longer registered for this session.",
+            )
+            .with_code("playerRemoved"));
+        }
+
+        self.restore_turn_start(player_id)?;
+        self.clear_wrong_order();
+        Ok(())
+    }
+
     /// Validate the table and the player's initial meld. If the check fails,
     /// restore the turn-start table and rack and return the tiles that should be
     /// highlighted. If it succeeds, mark the initial meld as done and pass the
@@ -1905,6 +1940,19 @@ struct DrawTileResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreTurnRequest {
+    session_id: Uuid,
+    player_id: Uuid,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreTurnResponse {
+    state: PlayerStateResponse,
+}
+
+#[derive(Debug, Deserialize)]
 struct AdminLoginRequest {
     password: String,
 }
@@ -2043,6 +2091,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/player/move", post(move_tiles))
         .route("/api/player/check", post(check_turn))
         .route("/api/player/draw", post(draw_tile))
+        .route("/api/player/restore", post(restore_turn))
         .fallback(spa_fallback)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -2612,6 +2661,25 @@ async fn draw_tile(
     let state = player_state_response(session, payload.player_id)?;
 
     Ok(Json(DrawTileResponse { drawn_tile, state }))
+}
+
+async fn restore_turn(
+    State(state): State<AppState>,
+    Json(payload): Json<RestoreTurnRequest>,
+) -> Result<Json<RestoreTurnResponse>, ApiError> {
+    let mut server = state.inner.write().await;
+    let session = server
+        .session
+        .as_mut()
+        .filter(|session| session.id == payload.session_id)
+        .ok_or_else(|| {
+            ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
+        })?;
+
+    session.restore_turn(payload.player_id)?;
+    let state = player_state_response(session, payload.player_id)?;
+
+    Ok(Json(RestoreTurnResponse { state }))
 }
 
 async fn register_player(
@@ -3573,6 +3641,39 @@ mod tests {
         assert_eq!(error.code, Some("poolEmpty"));
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
         assert_eq!(session.player(player_a).unwrap().rack.len(), 1);
+    }
+
+    #[test]
+    fn restoring_a_turn_reverts_table_and_rack_without_drawing_or_passing() {
+        let rack_a = vec![
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ];
+        let pool = vec![number("10b", TileColor::Blue, 10)];
+        let (mut session, player_a, _) = test_session(rack_a, Vec::new(), Vec::new());
+        session.round.as_mut().unwrap().pool = pool;
+
+        session
+            .apply_move(player_a, vec![vec!["5r".to_owned()]], vec!["6r".to_owned()])
+            .unwrap();
+        session.round.as_mut().unwrap().wrong_order_pending = true;
+
+        session.restore_turn(player_a).unwrap();
+
+        assert!(session.round.as_ref().unwrap().table.is_empty());
+        assert_eq!(session.round.as_ref().unwrap().pool.len(), 1);
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+        assert!(!session.round.as_ref().unwrap().wrong_order_pending);
+        assert_eq!(
+            session
+                .player(player_a)
+                .unwrap()
+                .rack
+                .iter()
+                .map(Tile::id)
+                .collect::<Vec<_>>(),
+            vec!["5r", "6r"]
+        );
     }
 
     #[test]

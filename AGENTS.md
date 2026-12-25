@@ -189,11 +189,9 @@ a Joker left on a rack counts as 30 points.
   a tile, and attempting to pass before the initial meld. If the pool is empty the turn
   still passes without a draw. A player with an empty rack, a valid table, and a
   completed initial meld wins instead of drawing.
-- The **+** button above the check button draws exactly one random tile from the pool
-  into the current player's rack and then passes the turn. Before drawing, the table and
-  rack are restored to the turn-start state, so drawing also works without placing a
-  tile, after a failed check, and after any rearrangements. Drawing is disabled when the
-  pool is empty.
+- The green bending-arrow button above the check button restores the table and the
+  current player's rack to the turn-start state without drawing a tile or passing the
+  turn. It remains usable even when the pool is empty.
 - A valid check by a player whose rack is empty ends the round. Each opponent's rack
   value is subtracted from that opponent's score; the winner's score is increased by the
   total of all opponents' racks. Numbered tiles count their face value and a Joker
@@ -260,9 +258,8 @@ The following describes the finished player interface so later steps stay consis
 - When the check button is pressed and the state on the table is not compliant with the
   rules, the initial state at the start of the player's turn is restored. The wrongly
   placed tiles are briefly highlighted before the restore.
-- A **+** button above the check button draws one tile from the pool, restores the
-  turn-start state, and passes the turn. It is usable without playing a tile and after a
-  failed check.
+- A green bending-arrow button above the check button restores the table and rack to
+  the turn-start state without drawing a tile or passing the turn.
 - Table tiles are snap-connected into horizontal sets, kept at rack size whenever they
   fit, and only shrink when the table is too crowded for any arrangement. Groups sort
   internally black-red-blue-yellow; sets sort by lowest number and pack from the top
@@ -302,8 +299,9 @@ The following describes the finished player interface so later steps stay consis
   lazily on the first API call after the timeout.
 - `POST /api/player/move` replaces the table and current player's rack with a new
   partition of the turn's tiles; `POST /api/player/check` validates, restores, and/or
-  passes the turn; `POST /api/player/draw` restores, draws one pool tile, and passes the
-  turn. Check responses use `wrongOrder` for the first out-of-order check and
+  passes the turn; `POST /api/player/restore` restores the table and current player's
+  rack to the turn-start state without drawing or passing; `POST /api/player/draw`
+  restores, draws one pool tile, and passes the turn. Check responses use `wrongOrder` for the first out-of-order check and
   `wrongOrderPenalty` when the second check still has errors; player state exposes
   `wrongOrderTileIds` while the special situation is active.
 - A wrong-order run remains a valid scoring set. The first check does not restore it;

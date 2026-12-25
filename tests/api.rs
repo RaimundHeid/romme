@@ -258,6 +258,19 @@ async fn draw_tile(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCo
     .await
 }
 
+async fn restore_turn(app: &Router, session_id: &str, player_id: Uuid) -> (StatusCode, Value) {
+    request_json(
+        app,
+        Method::POST,
+        "/api/player/restore",
+        Some(json!({
+            "sessionId": session_id,
+            "playerId": player_id,
+        })),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn starts_without_an_active_session() {
     let app = test_app();
@@ -1633,4 +1646,68 @@ async fn a_mid_round_player_gets_pool_tiles_and_a_zero_score() {
         .unwrap();
     assert_eq!(linus_view["score"], 0);
     assert_eq!(linus_view["tileCount"], 14);
+}
+
+#[tokio::test]
+async fn restoring_a_turn_reverts_table_and_rack_without_drawing_or_passing() {
+    let app = test_app();
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let players = [
+        register_player(&app, &session_id, "Ada").await,
+        register_player(&app, &session_id, "Grace").await,
+    ];
+    let round = start_round(&app).await;
+    let current_id = round["currentPlayerId"].as_str().unwrap();
+    let current = players
+        .iter()
+        .copied()
+        .find(|player| player.to_string() == current_id)
+        .unwrap();
+    let other = players.iter().copied().find(|p| *p != current).unwrap();
+
+    let (_, state) = player_state(&app, &session_id, current).await;
+    let pool_before = state["round"]["poolTileCount"].as_u64().unwrap();
+    let rack = state["round"]["rack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| tile["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let moved_tile = rack[0].clone();
+
+    let (status, _) = move_tiles(
+        &app,
+        &session_id,
+        current,
+        json!([[moved_tile.clone()]]),
+        json!(rack[1..]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Non-current player cannot restore.
+    let (status, _) = restore_turn(&app, &session_id, other).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, restored) = restore_turn(&app, &session_id, current).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(restored["state"]["round"]["table"], json!([]));
+    assert_eq!(
+        restored["state"]["round"]["rack"].as_array().unwrap().len(),
+        14
+    );
+    assert_eq!(restored["state"]["round"]["poolTileCount"], pool_before);
+    assert_eq!(restored["state"]["round"]["isCurrentPlayer"], true);
+    assert_eq!(
+        restored["state"]["round"]["currentPlayerId"],
+        current.to_string()
+    );
+    let rack_after = restored["state"]["round"]["rack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| tile["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(rack_after.contains(&moved_tile.as_str()));
 }
