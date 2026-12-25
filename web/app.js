@@ -3358,6 +3358,80 @@
       return fitAsRun(candidate) ?? fitAsGroup(candidate);
     }
 
+    function splitRunAtTile(ordered, tile) {
+      const firstNaturalIndex = ordered.findIndex(
+        (entry) => entry.kind !== "joker",
+      );
+      if (firstNaturalIndex === -1) {
+        return null;
+      }
+
+      const firstNatural = ordered[firstNaturalIndex];
+      if (firstNatural.color !== tile.color) {
+        return null;
+      }
+
+      const startValue = firstNatural.value - firstNaturalIndex;
+      const matchIndex = tile.value - startValue;
+      if (matchIndex < 0 || matchIndex >= ordered.length) {
+        return null;
+      }
+
+      const existingMatch = ordered[matchIndex];
+      if (existingMatch.kind !== "joker" && existingMatch.value !== tile.value) {
+        return null;
+      }
+
+      const left = ordered.slice(0, matchIndex + 1);
+      const right = [tile, ...ordered.slice(matchIndex + 1)];
+      if (left.length < 3 || right.length < 3) {
+        return null;
+      }
+
+      const leftRun = fitAsRun(left);
+      const rightRun = fitAsRun(right);
+      if (!leftRun || !rightRun) {
+        return null;
+      }
+
+      return [leftRun, rightRun];
+    }
+
+    function splitRunWithTile(existingSet, tile) {
+      if (tile.kind === "joker" || existingSet.length < 5) {
+        return null;
+      }
+
+      const ordered = fitAsRun(existingSet);
+      if (!ordered) {
+        return null;
+      }
+
+      // Preserve the existing run order first so leading jokers stay on the left,
+      // then fall back to the canonically ordered run (handles out-of-order runs).
+      const direct = splitRunAtTile(existingSet, tile);
+      if (direct) {
+        return direct;
+      }
+
+      return splitRunAtTile(ordered, tile);
+    }
+
+    function applyTileToSet(newTable, setIndex, tile) {
+      const existingSet = newTable[setIndex];
+      const orderedSet = fitAndOrderSet(existingSet, tile);
+      if (orderedSet) {
+        newTable[setIndex] = orderedSet;
+        return;
+      }
+      const splitSets = splitRunWithTile(existingSet, tile);
+      if (splitSets) {
+        newTable.splice(setIndex, 1, ...splitSets);
+        return;
+      }
+      newTable.push([tile]);
+    }
+
     function applyDrop(source, target) {
       if (!data?.round || isSaving || isChecking) return;
 
@@ -3390,21 +3464,11 @@
       if (target.kind === "table-tile") {
         const location = tableLocation(newTable, target.tileId);
         if (!location) return;
-        const orderedSet = fitAndOrderSet(newTable[location.setIndex], tile);
-        if (orderedSet) {
-          newTable[location.setIndex] = orderedSet;
-        } else {
-          newTable.push([tile]);
-        }
+        applyTileToSet(newTable, location.setIndex, tile);
       } else if (target.kind === "table-set") {
         const location = tableLocation(newTable, target.anchorTileId);
         if (!location) return;
-        const orderedSet = fitAndOrderSet(newTable[location.setIndex], tile);
-        if (orderedSet) {
-          newTable[location.setIndex] = orderedSet;
-        } else {
-          newTable.push([tile]);
-        }
+        applyTileToSet(newTable, location.setIndex, tile);
       } else if (target.kind === "table-empty") {
         newTable.push([tile]);
       } else if (target.kind === "rack-tile") {
