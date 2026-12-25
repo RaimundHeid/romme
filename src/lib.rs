@@ -1545,7 +1545,6 @@ fn normalize_table(table: Vec<Vec<Tile>>) -> Vec<Vec<Tile>> {
             set.sort_by_key(tile_color_order);
         }
     }
-    sets.sort_by_key(|set| set_lowest_number(set.as_slice()));
     sets
 }
 
@@ -1559,16 +1558,6 @@ fn tile_color_order(tile: &Tile) -> u8 {
         },
         Tile::Joker { .. } => 4,
     }
-}
-
-fn set_lowest_number(set: &[Tile]) -> u8 {
-    set.iter()
-        .filter_map(|tile| match tile {
-            Tile::Number { value, .. } => Some(*value),
-            Tile::Joker { .. } => None,
-        })
-        .min()
-        .unwrap_or(u8::MAX)
 }
 
 fn set_is_group(set: &[Tile]) -> bool {
@@ -3292,7 +3281,7 @@ mod tests {
     }
 
     #[test]
-    fn table_order_is_canonical_but_runs_keep_their_sequence() {
+    fn table_keeps_set_order_and_group_colors_and_run_sequence() {
         let group_12 = vec![
             number("12r", TileColor::Red, 12),
             number("12b", TileColor::Blue, 12),
@@ -3316,13 +3305,16 @@ mod tests {
         ];
 
         let ordered = normalize_table(vec![group_12, run_8, group_5, group_3]);
-        let lowest = ordered
+        let first_values = ordered
             .iter()
-            .map(|set| set_lowest_number(set))
+            .map(|set| match &set[0] {
+                Tile::Number { value, .. } => *value,
+                Tile::Joker { .. } => 0,
+            })
             .collect::<Vec<_>>();
-        assert_eq!(lowest, vec![3, 5, 8, 12]);
+        assert_eq!(first_values, vec![12, 9, 5, 3]);
 
-        let colors = ordered[1]
+        let colors = ordered[2]
             .iter()
             .filter_map(|tile| match tile {
                 Tile::Number { color, .. } => Some(*color),
@@ -3339,11 +3331,48 @@ mod tests {
             ]
         );
 
-        let run_ids = ordered[2]
+        let run_ids = ordered[1]
             .iter()
             .map(|tile| tile.id().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(run_ids, vec!["9r", "8r", "10r"]);
+    }
+
+    #[test]
+    fn splitting_a_set_keeps_both_parts_in_place() {
+        let before = vec![
+            number("12k", TileColor::Black, 12),
+            number("12r", TileColor::Red, 12),
+            number("12b", TileColor::Blue, 12),
+        ];
+        let combined = vec![
+            number("1r", TileColor::Red, 1),
+            number("2r", TileColor::Red, 2),
+            number("3r-a", TileColor::Red, 3),
+            number("3r-b", TileColor::Red, 3),
+            number("4r", TileColor::Red, 4),
+            number("5r", TileColor::Red, 5),
+        ];
+        let after = vec![
+            number("10k", TileColor::Black, 10),
+            number("10r", TileColor::Red, 10),
+            number("10b", TileColor::Blue, 10),
+        ];
+
+        let normalized = normalize_table(vec![before, combined, after]);
+        let ids = normalized
+            .iter()
+            .map(|set| set.iter().map(|tile| tile.id()).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            vec![
+                vec!["12k", "12r", "12b"],
+                vec!["1r", "2r", "3r-a"],
+                vec!["3r-b", "4r", "5r"],
+                vec!["10k", "10r", "10b"],
+            ]
+        );
     }
 
     #[test]

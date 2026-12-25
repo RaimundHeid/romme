@@ -170,10 +170,13 @@ a Joker left on a rack counts as 30 points.
   whenever an arrangement fits. Gaps are tightened and sets are re-packed before any
   shrinking; only when no arrangement fits does the whole table shrink uniformly. The
   table is never re-arranged while a tile is being dragged.
-- Table order is canonical and stable: single-number groups sort internally by colour
-  **black, red, blue, yellow/orange**; all sets then sort by their lowest number (with
-  ties kept stable). Runs keep their internal sequence, including a wrong-order run.
-  Rows fill from the top left and complete left-to-right before the next row.
+- Existing table sets keep their order and are never re-sorted globally. New sets and
+  non-fitting single tiles are appended to the end (right of the lowest row).
+  Single-number groups still sort internally by colour **black, red, blue,
+  yellow/orange**; runs keep their internal sequence, including a wrong-order run.
+  Split sets stay at their original position with a gap at the split point. Rows fill
+  from the top left and complete left-to-right before wrapping any overflowing set to
+  the left of the row below.
 - A run must be displayed in ascending consecutive order. A same-colour run in the wrong
   order is a legal set but is marked in amber on the first check without restoring the
   turn. The server remembers the wrong-order state for the current turn. If the player
@@ -271,9 +274,10 @@ The following describes the finished player interface so later steps stay consis
 - A green bending-arrow button above the check button restores the table and rack to
   the turn-start state without drawing a tile or passing the turn.
 - Table tiles are snap-connected into horizontal sets, kept at rack size whenever they
-  fit, and only shrink when the table is too crowded for any arrangement. Groups sort
-  internally black-red-blue-yellow; sets sort by lowest number and pack from the top
-  left, row by row.
+  fit, and only shrink when the table is too crowded for any arrangement. Sets keep their
+  existing order (new sets append to the end, split sets stay in place); groups still
+  sort internally black-red-blue-yellow. Rows pack from the top left, wrapping an
+  overflowing set to the left of the row below.
 - A table row can be split by inserting a tile in the middle or removing a middle tile,
   provided every resulting set is valid and has at least three tiles.
 - When the round ends, a round-summary popup above the rack shows the winner, the
