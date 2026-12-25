@@ -116,13 +116,14 @@ a Joker left on a rack counts as 30 points.
   game lobby). The round starts automatically only when every present player has pressed
   it and there are at least two players. Players can leave during the lobby; if the remaining players have
   all pressed Start, the round starts. The admin cannot start the round on their own.
-- Before the first round, the server shuffles **all participating players** into a
-  turn order and keeps it for the session. The first round starts with the first player
+- Before the first round, the server maintains a shuffled **turn order** for the
+  session (players registering before round 1 are inserted at random positions) and
+  keeps it for the session. The first round starts with the first player
   in that order, and every turn follows the same order. For later rounds the starting
-  player advances to the next position in the kept order. Players who join later are
-  appended to the order; players who leave are removed from it. The server shuffles the
-  complete 106-tile set, deals **14 random tiles** to every player, and keeps the
-  remaining tiles in the pool.
+  player advances to the next position in the kept order. Players who join during a
+  round are appended to the order; players who leave are removed from it. The server
+  shuffles the complete 106-tile set, deals **14 random tiles** to every player, and
+  keeps the remaining tiles in the pool.
 - Leaving during a round returns that player's rack tiles to the pool and removes them
   from the roster, scores, participant list, and turn order. Table tiles already played
   stay on the table. If the current player leaves, the next player in the turn order
@@ -133,7 +134,10 @@ a Joker left on a rack counts as 30 points.
   checks do not count.
 - The player game screen stacks all registered players' avatars directly on top of each
   other at the lower left, with a small vertical gap and the player's own avatar at the
-  bottom. Each player sees only their own rack; other players expose only their name,
+  bottom. For each player, the avatar list starts at the top with the player who has
+  the next turn, followed by the remaining players in turn order, so the player whose
+  turn comes right before the viewer sits directly above the viewer's own avatar. Each
+  player sees only their own rack; other players expose only their name,
   score, and tile count. The player whose turn it is flashes their avatar (1 Hz) when
   no turn timeout is configured (`0`s), or displays a countdown clock inside the avatar
   when a timeout (`1–300`s) is active (white above 10s, red at 10s or less).

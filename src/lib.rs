@@ -2580,6 +2580,59 @@ async fn leave_player_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn ordered_player_ids(session: &Session, self_id: Uuid) -> Vec<Uuid> {
+    let mut participants = Vec::with_capacity(session.players.len());
+    let mut others = Vec::new();
+
+    if let Some(round) = session.round.as_ref() {
+        for &id in &round.participants {
+            if session.player(id).is_some() && !participants.contains(&id) {
+                participants.push(id);
+            }
+        }
+        for &id in &session.turn_order {
+            if session.player(id).is_some() && !participants.contains(&id) && !others.contains(&id)
+            {
+                others.push(id);
+            }
+        }
+    } else {
+        for &id in &session.turn_order {
+            if session.player(id).is_some() && !participants.contains(&id) {
+                participants.push(id);
+            }
+        }
+    }
+
+    for player in &session.players {
+        if !participants.contains(&player.id) && !others.contains(&player.id) {
+            if session.round.is_some() {
+                others.push(player.id);
+            } else {
+                participants.push(player.id);
+            }
+        }
+    }
+
+    if let Some(self_pos) = participants.iter().position(|&id| id == self_id) {
+        let len = participants.len();
+        participants.rotate_left((self_pos + 1) % len);
+        let self_id = participants.pop();
+        participants.extend(others);
+        if let Some(self_id) = self_id {
+            participants.push(self_id);
+        }
+        participants
+    } else {
+        let mut order = participants;
+        order.extend(others.into_iter().filter(|&id| id != self_id));
+        if session.player(self_id).is_some() {
+            order.push(self_id);
+        }
+        order
+    }
+}
+
 fn player_state_response(
     session: &Session,
     player_id: Uuid,
@@ -2591,9 +2644,9 @@ fn player_state_response(
     })?;
 
     let round = session.round.as_ref();
-    let players = session
-        .players
-        .iter()
+    let players = ordered_player_ids(session, player_id)
+        .into_iter()
+        .filter_map(|id| session.player(id))
         .map(|entry| ScoreboardPlayerView {
             name: entry.name.clone(),
             score: entry.score,
@@ -2890,8 +2943,14 @@ async fn register_player(
         turn_rack_snapshot: Vec::new(),
         has_initial_meld: false,
     });
-    if !session.turn_order.is_empty() && !session.turn_order.contains(&payload.player_id) {
-        session.turn_order.push(payload.player_id);
+    if !session.turn_order.contains(&payload.player_id) {
+        if session.round.is_none() {
+            let insert_at =
+                (Uuid::new_v4().as_u128() % (session.turn_order.len() as u128 + 1)) as usize;
+            session.turn_order.insert(insert_at, payload.player_id);
+        } else {
+            session.turn_order.push(payload.player_id);
+        }
     }
 
     Ok((
@@ -3617,6 +3676,73 @@ mod tests {
         session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
         assert!(!session.maybe_start_next_round(Instant::now()));
         assert_eq!(session.round.as_ref().unwrap().number, 1);
+    }
+
+    #[test]
+    fn avatar_order_rotates_from_next_turn_to_self() {
+        let (mut session, player_a, player_b) = test_session(Vec::new(), Vec::new(), Vec::new());
+        let player_c = add_test_player(&mut session, "Linus");
+        let player_d = add_test_player(&mut session, "Katherine");
+        session.turn_order = vec![player_a, player_b, player_c, player_d];
+        session.round.as_mut().unwrap().participants = session.turn_order.clone();
+
+        let names = |session: &Session, viewer| {
+            player_state_response(session, viewer, 0)
+                .unwrap()
+                .players
+                .into_iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            names(&session, player_a),
+            vec!["Grace", "Linus", "Katherine", "Ada"]
+        );
+        assert_eq!(
+            names(&session, player_b),
+            vec!["Linus", "Katherine", "Ada", "Grace"]
+        );
+        assert_eq!(
+            names(&session, player_c),
+            vec!["Katherine", "Ada", "Grace", "Linus"]
+        );
+        assert_eq!(
+            names(&session, player_d),
+            vec!["Ada", "Grace", "Linus", "Katherine"]
+        );
+
+        // If a player skips a round, participants stay rotated with the next
+        // participant at the top and self at the bottom.
+        session.round.as_mut().unwrap().participants = vec![player_a, player_c, player_d];
+        assert_eq!(
+            names(&session, player_a),
+            vec!["Linus", "Katherine", "Grace", "Ada"]
+        );
+        assert_eq!(
+            names(&session, player_c),
+            vec!["Katherine", "Ada", "Grace", "Linus"]
+        );
+        assert_eq!(
+            names(&session, player_d),
+            vec!["Ada", "Linus", "Grace", "Katherine"]
+        );
+        assert_eq!(
+            names(&session, player_b),
+            vec!["Ada", "Linus", "Katherine", "Grace"]
+        );
+
+        // Before the first round, the session turn order is still rotated
+        // relative to each viewer.
+        session.round = None;
+        assert_eq!(
+            names(&session, player_a),
+            vec!["Grace", "Linus", "Katherine", "Ada"]
+        );
+        assert_eq!(
+            names(&session, player_c),
+            vec!["Katherine", "Ada", "Grace", "Linus"]
+        );
     }
 
     #[test]
