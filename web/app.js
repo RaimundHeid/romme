@@ -2300,6 +2300,7 @@
     let currentTurnPlayerName = "";
     let dragCandidate = null;
     let activeDropTarget = null;
+    let selectedTileId = null;
     let isDragging = false;
     let isSaving = false;
     let isChecking = false;
@@ -2327,6 +2328,7 @@
       stopPolling();
       stopClock();
       cleanupDrag();
+      selectedTileId = null;
       window.clearTimeout(turnFlashTimer);
       document.body.style.removeProperty("--game-toast-bottom");
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -2336,6 +2338,9 @@
       }
       if (refs.tableSets) {
         refs.tableSets.removeEventListener("pointerdown", onTilePointerDown);
+      }
+      if (refs.tableArea) {
+        refs.tableArea.removeEventListener("click", onTableAreaClick);
       }
     };
 
@@ -2441,6 +2446,15 @@
         rack = applyRackOrder(data.round.rack ?? [], rackOrder);
       } else {
         rack = [];
+      }
+      if (
+        selectedTileId &&
+        (!data?.round ||
+          data.round.finished ||
+          !data.round.isCurrentPlayer ||
+          !findTileById(selectedTileId))
+      ) {
+        selectedTileId = null;
       }
     }
 
@@ -2788,6 +2802,26 @@
       });
     }
 
+    function applySelectionMark() {
+      document.querySelectorAll(".game-tile").forEach((tile) => {
+        const isSelected = Boolean(
+          selectedTileId && tile.dataset.tileId === selectedTileId,
+        );
+        tile.classList.toggle("is-selected", isSelected);
+        if (isSelected) {
+          tile.setAttribute("aria-pressed", "true");
+        } else {
+          tile.removeAttribute("aria-pressed");
+        }
+      });
+    }
+
+    function clearSelection() {
+      if (!selectedTileId) return;
+      selectedTileId = null;
+      applySelectionMark();
+    }
+
     function flashTurnStart() {
       const round = data?.round;
       if (!round || round.finished || !round.isCurrentPlayer) return;
@@ -3030,6 +3064,7 @@
     function activateDrag() {
       if (!dragCandidate || isDragging) return;
 
+      clearSelection();
       isDragging = true;
       refs.sortRuns.disabled = true;
       refs.sortGroups.disabled = true;
@@ -3045,6 +3080,7 @@
         "is-drop-before",
         "is-drop-after",
         "is-invalid",
+        "is-selected",
       );
       ghost.removeAttribute("aria-grabbed");
       ghost.style.width = `${rect.width}px`;
@@ -3138,6 +3174,77 @@
       updateDropPreview(event.clientX, event.clientY);
     }
 
+    function handleTileTap(source) {
+      if (!canMoveTiles()) return;
+
+      const tileId = source.tile.id;
+      if (!selectedTileId) {
+        selectedTileId = tileId;
+        applySelectionMark();
+        return;
+      }
+
+      if (selectedTileId === tileId) {
+        clearSelection();
+        return;
+      }
+
+      if (source.kind === "rack") {
+        selectedTileId = tileId;
+        applySelectionMark();
+        return;
+      }
+
+      const selectedSource = findTileById(selectedTileId);
+      if (!selectedSource) {
+        selectedTileId = tileId;
+        applySelectionMark();
+        return;
+      }
+
+      clearSelection();
+      applyDrop(selectedSource, {
+        kind: "table-tile",
+        tileId,
+        side: "after",
+        element: source.sourceEl,
+      });
+    }
+
+    function onTableAreaClick(event) {
+      if (!selectedTileId || !canMoveTiles()) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      // Tile taps are handled directly by onTilePointerUp.
+      if (target.closest(".game-tile") || target.closest("#round-summary")) {
+        return;
+      }
+
+      const source = findTileById(selectedTileId);
+      if (!source) {
+        clearSelection();
+        return;
+      }
+
+      const tableSet = target.closest(".table-set");
+      if (tableSet) {
+        const tiles = [...tableSet.querySelectorAll(".game-tile")];
+        if (tiles.length > 0) {
+          clearSelection();
+          applyDrop(source, {
+            kind: "table-tile",
+            tileId: tiles[0].dataset.tileId,
+            side: "after",
+            element: tiles[0],
+          });
+          return;
+        }
+      }
+
+      clearSelection();
+      applyDrop(source, { kind: "table-empty" });
+    }
+
     function onTilePointerUp(event) {
       if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
 
@@ -3153,6 +3260,8 @@
 
       if (wasDragging && target) {
         applyDrop(source, target);
+      } else if (!wasDragging) {
+        handleTileTap(source);
       }
     }
 
@@ -3486,6 +3595,7 @@
         return;
       }
 
+      clearSelection();
       stateRevision += 1;
       isChecking = true;
       updateCheckButton();
@@ -3607,6 +3717,7 @@
         return;
       }
 
+      clearSelection();
       stateRevision += 1;
       isSaving = true;
       updateCheckButton();
@@ -3817,6 +3928,7 @@
       renderRack();
       renderTable();
       applyWrongOrderMarks();
+      applySelectionMark();
       flashTurnStart();
       renderTableHint();
       updateCheckButton();
@@ -3912,6 +4024,7 @@
       rackOrder = rack.map((tile) => tile.id);
       saveRackOrder(sessionId, saved.playerId, rack);
       renderRack();
+      applySelectionMark();
     });
 
     refs.sortGroups.addEventListener("click", () => {
@@ -3920,6 +4033,7 @@
       rackOrder = rack.map((tile) => tile.id);
       saveRackOrder(sessionId, saved.playerId, rack);
       renderRack();
+      applySelectionMark();
     });
 
     refs.turnCheck.addEventListener("click", checkTurn);
@@ -3930,6 +4044,7 @@
     refs.startNextRound.addEventListener("click", startNextRound);
     refs.rack.addEventListener("pointerdown", onTilePointerDown);
     refs.tableSets.addEventListener("pointerdown", onTilePointerDown);
+    refs.tableArea.addEventListener("click", onTableAreaClick);
 
     function onResize() {
       positionGameToasts();

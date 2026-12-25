@@ -5463,3 +5463,11 @@ body[data-page="game"] .toast-region {
     0 0 0 5px rgba(246, 207, 116, 0.2),
     0 6px 12px rgba(0, 0, 0, 0.24);
 }
+
+.game-tile.is-selected {
+  z-index: 4;
+  box-shadow:
+    0 0 0 5px rgba(255, 255, 255, 0.96),
+    0 0 22px rgba(255, 255, 255, 0.85),
+    0 6px 10px rgba(0, 0, 0, 0.22);
+}
