@@ -107,8 +107,8 @@ a Joker left on a rack counts as 30 points.
 
 ### Step two — start of a round and game screen (done)
 
-- A round has **2–8 players**. Registration is capped at eight players at all times; the
-  ninth registration is rejected. Players may join or leave at any time while a seat is
+- A round has **2–7 players**. Registration is capped at seven players at all times; the
+  eighth registration is rejected. Players may join or leave at any time while a seat is
   free. A player who joins during a round receives up to **14 tiles from the current
   pool**, starts at score **0**, and participates in the remaining turns. No player waits
   for the next round.
@@ -243,7 +243,7 @@ a Joker left on a rack counts as 30 points.
 - A subsequent round increments the round number, keeps scores and the session turn
   order, and advances the starter to the next accepting participant. A next round needs
   at least two accepting players; skipped players can fill the remaining seats up to
-  eight later.
+  seven later.
 - The server exposes `POST /api/player/next-round` and `POST /api/player/join`. Player
   state includes `round.isParticipant` and `nextRound` with acceptance count,
   player count, and seconds remaining. Deadline expiry is checked lazily on player
@@ -308,7 +308,7 @@ The following describes the finished player interface so later steps stay consis
   `POST /api/player/join` lets an excluded player join the active round later.
 - A next round uses only accepting players, with at least two acceptances required;
   non-participants keep their session slot and scores and may join later. Both the first
-  and subsequent rounds cap participation at eight players.
+  and subsequent rounds cap participation at seven players.
 - All player/admin API calls refresh the four-hour idle timer. The session is cleared
   lazily on the first API call after the timeout.
 - `POST /api/player/move` replaces the table and current player's rack with a new

@@ -6,7 +6,7 @@ moving, meld validation, turn passing, drawing, round-end scoring, and starting
 subsequent rounds are implemented.
 
 The host opens `/admin`, starts a session, and shares a QR code. Players scan it, enter
-their name, and appear on the host's roster. Once two to eight players are present, every
+their name, and appear on the host's roster. Once two to seven players are present, every
 player presses **Start round** in their player lobby; when all present players have
 pressed it, every player receives 14 hidden tiles and a random player takes the first turn. Players then see the
 dark game table with the roster on the left, their own rack at the bottom, a running turn
@@ -58,7 +58,7 @@ binary.
    whether that player is ready. The host can remove a player after a confirmation
    dialog; removal deletes the player's roster entry, score, and access. The player has
    to scan the current QR code to rejoin.
-5. Once two to eight players are present, each player presses **Start round** in their
+5. Once two to seven players are present, each player presses **Start round** in their
    player lobby (welcome page or game lobby). The round starts automatically only after every present player has
    pressed it. If a player leaves before the start, the remaining players can start once
    all of them are ready. The server shuffles all participating players into a turn order
@@ -106,7 +106,7 @@ binary.
     popup above the rack shows the winner and final scores without covering the player
     cards, rack, sort buttons, pool, draw, or check controls. Player cards also show the
     scores.
-11. Registration is capped at eight players at all times. A player can join during a
+11. Registration is capped at seven players at all times. A player can join during a
     running round while a seat is free; the server deals that player up to 14 tiles from
     the current pool, starts them at score 0, and includes them in the remaining turns.
     Players can leave at any time from their welcome page or the game screen. Leaving
@@ -122,7 +122,7 @@ binary.
     result dialog remains open.
 13. A subsequent round keeps the session scores and turn order, increments the round
     number, and advances the starting player to the next accepting participant in the kept
-    turn order. Skipped players can join the running round later up to the eight-player
+    turn order. Skipped players can join the running round later up to the seven-player
     session cap.
 14. Session data is held only in RAM. Restarting the server clears the session. A session
     with no player or admin API activity for four hours expires; the next API call clears
@@ -223,7 +223,7 @@ new session returns `terminatedSessionId` for the previous session, if there was
 Stale sessions return `409 Conflict`; invalid payloads return `400 Bad Request`; missing
 or expired admin authentication returns `401 Unauthorized`. A registration check for a
 session that has ended returns `404` with code `sessionEnded`; a check for a removed
-player returns `404` with code `playerRemoved`. A ninth registration returns `409` with
+player returns `404` with code `playerRemoved`. An eighth registration returns `409` with
 code `sessionFull`, before or during a round. A player who joins during a round is dealt
 from the current pool and starts at score 0.
 
@@ -260,7 +260,7 @@ cargo test
 
 The integration tests exercise administrator authentication (including cookie
 attributes and rate limiting), session creation and replacement, registration,
-duplicate and stale registration rejection, the eight-player lobby cap, round start,
+duplicate and stale registration rejection, the seven-player lobby cap, round start,
 the 14-tile deal and unique tile distribution, private rack visibility, random starting
 player, mid-round joiners, turn data, moves and turn partitions, invalid-check restoration,
 meld and Joker validation (including Joker runs and mixed colours), wrong-order run

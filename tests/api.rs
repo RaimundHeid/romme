@@ -874,30 +874,30 @@ async fn a_round_needs_at_least_two_players() {
 }
 
 #[tokio::test]
-async fn registration_is_capped_at_eight_before_a_round() {
+async fn registration_is_capped_at_seven_before_a_round() {
     let app = test_app();
     let session = start_session(&app).await;
     let session_id = session["id"].as_str().unwrap();
 
     for name in [
-        "Ada", "Grace", "Linus", "Margaret", "Barbara", "Donald", "Ken", "Dennis",
+        "Ada", "Grace", "Linus", "Margaret", "Barbara", "Donald", "Ken",
     ] {
         register_player(&app, session_id, name).await;
     }
 
-    let ninth = Uuid::new_v4();
+    let eighth = Uuid::new_v4();
     let (status, json) = request_json(
         &app,
         Method::POST,
         "/api/player/register",
-        Some(registration_body(session_id, ninth, "Brian")),
+        Some(registration_body(session_id, eighth, "Dennis")),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(json["code"], "sessionFull");
 
     let admin = admin_session(&app).await;
-    assert_eq!(admin["session"]["players"].as_array().unwrap().len(), 8);
+    assert_eq!(admin["session"]["players"].as_array().unwrap().len(), 7);
 }
 
 #[tokio::test]
