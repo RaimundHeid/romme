@@ -738,6 +738,24 @@
                 </button>
               </div>
 
+              <div class="timeout-panel">
+                <label class="timeout-label" for="turn-timeout-input">${t("admin.turnTimeoutLabel")}</label>
+                <div class="timeout-controls">
+                  <input
+                    class="text-input timeout-input"
+                    id="turn-timeout-input"
+                    type="number"
+                    min="0"
+                    max="300"
+                    step="1"
+                    inputmode="numeric"
+                    value="${initialData?.turnTimeoutSeconds ?? 0}"
+                  />
+                  <button class="btn btn-secondary timeout-save" id="turn-timeout-save" type="button">${t("admin.turnTimeoutSave")}</button>
+                </div>
+                <span class="timeout-hint">${t("admin.turnTimeoutHint")}</span>
+              </div>
+
               <div class="round-panel" id="round-panel" hidden>
                 <div class="round-panel-copy">
                   <p class="card-kicker" id="round-kicker">${t("admin.roundKicker")}</p>
@@ -849,6 +867,8 @@
       roundKicker: document.getElementById("round-kicker"),
       roundTitle: document.getElementById("round-title"),
       roundDetail: document.getElementById("round-detail"),
+      timeoutInput: document.getElementById("turn-timeout-input"),
+      timeoutSave: document.getElementById("turn-timeout-save"),
       playersTable: document.getElementById("players-table"),
       playersBody: document.getElementById("players-body"),
       playersEmpty: document.getElementById("players-empty"),
@@ -870,6 +890,8 @@
 
     const state = {
       session: initialSession,
+      turnTimeoutSeconds: initialData?.turnTimeoutSeconds ?? 0,
+      savingTimeout: false,
       loading: false,
       starting: false,
       startingRound: false,
@@ -887,6 +909,12 @@
 
     function applySessionData(data) {
       state.session = data?.session ?? null;
+      if (typeof data?.turnTimeoutSeconds === "number") {
+        state.turnTimeoutSeconds = data.turnTimeoutSeconds;
+        if (document.activeElement !== refs.timeoutInput) {
+          refs.timeoutInput.value = String(state.turnTimeoutSeconds);
+        }
+      }
     }
 
     function updateStatus() {
@@ -1332,6 +1360,57 @@
       }
     }
 
+    async function saveTurnTimeout() {
+      if (state.savingTimeout) return;
+      const raw = String(refs.timeoutInput.value ?? "").trim();
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 300) {
+        showToast(t("admin.turnTimeoutInvalid"), "error");
+        return;
+      }
+
+      state.savingTimeout = true;
+      refs.timeoutSave.disabled = true;
+      try {
+        const data = await requestJson("/api/admin/settings", {
+          method: "PUT",
+          body: JSON.stringify({ turnTimeoutSeconds: parsed }),
+        });
+        if (state.finishing) return;
+        state.seq += 1;
+        applySessionData(data);
+        refs.timeoutInput.value = String(state.turnTimeoutSeconds);
+        showToast(
+          state.turnTimeoutSeconds === 0
+            ? t("admin.turnTimeoutDisabled")
+            : t("admin.turnTimeoutSaved", {
+                seconds: state.turnTimeoutSeconds,
+              }),
+          "success",
+        );
+        render();
+      } catch (error) {
+        if (state.finishing) return;
+        if (error.status === 401) {
+          route();
+          return;
+        }
+        showToast(
+          t(
+            error.payload?.code === "invalidTurnTimeout"
+              ? "admin.turnTimeoutInvalid"
+              : "admin.turnTimeoutError",
+          ),
+          "error",
+        );
+      } finally {
+        if (!state.finishing) {
+          state.savingTimeout = false;
+          refs.timeoutSave.disabled = false;
+        }
+      }
+    }
+
     async function startSession() {
       if (state.starting) return;
 
@@ -1389,6 +1468,13 @@
     }
 
     refs.startButton.addEventListener("click", requestStartSession);
+    refs.timeoutSave.addEventListener("click", saveTurnTimeout);
+    refs.timeoutInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        saveTurnTimeout();
+      }
+    });
     refs.copyButton.addEventListener("click", copyRegistrationLink);
     refs.syncState.addEventListener("click", () => refresh());
 
@@ -2297,6 +2383,9 @@
     let clockTimer = null;
     let requestInFlight = false;
     let turnBase = 0;
+    let turnRemainingBase = null;
+    let turnTimeoutSeconds = 0;
+    let turnTimeoutRefreshSent = false;
     let turnSyncedAt = performance.now();
     let currentTurnPlayerName = "";
     let dragCandidate = null;
@@ -2420,22 +2509,38 @@
       );
       if (!clock) return;
 
-      const seconds = Math.max(
-        0,
-        turnBase + Math.floor((performance.now() - turnSyncedAt) / 1000),
-      );
-      clock.textContent = String(seconds);
-      clock.setAttribute(
-        "aria-label",
-        t("game.turnClockAria", {
-          name: currentTurnPlayerName,
-          seconds,
-        }),
-      );
+      if (turnTimeoutSeconds > 0 && turnRemainingBase !== null) {
+        const elapsed = Math.floor((performance.now() - turnSyncedAt) / 1000);
+        const remaining = Math.max(0, turnRemainingBase - elapsed);
+        clock.hidden = false;
+        clock.textContent = String(remaining);
+        clock.classList.toggle("is-warning", remaining <= 10);
+        clock.setAttribute(
+          "aria-label",
+          t("game.turnCountdownAria", {
+            name: currentTurnPlayerName,
+            seconds: remaining,
+          }),
+        );
+        if (remaining === 0 && !turnTimeoutRefreshSent && !data.round.finished) {
+          turnTimeoutRefreshSent = true;
+          refresh({ quiet: true });
+        }
+        return;
+      }
+
+      clock.hidden = true;
+      clock.classList.remove("is-warning");
     }
 
     function syncTurnClock(round) {
       turnBase = round?.turnElapsedSeconds ?? 0;
+      turnTimeoutSeconds = round?.turnTimeoutSeconds ?? 0;
+      turnRemainingBase =
+        typeof round?.turnRemainingSeconds === "number"
+          ? round.turnRemainingSeconds
+          : null;
+      turnTimeoutRefreshSent = false;
       turnSyncedAt = performance.now();
       currentTurnPlayerName = round?.currentPlayerName ?? "";
       updateClockText();
@@ -2471,7 +2576,12 @@
         const card = document.createElement("div");
         card.className = "player-card";
         if (player.isSelf) card.classList.add("is-self");
-        if (player.isCurrentTurn) card.classList.add("is-current");
+        if (player.isCurrentTurn) {
+          card.classList.add("is-current");
+          if ((data?.round?.turnTimeoutSeconds ?? 0) === 0) {
+            card.classList.add("is-flashing");
+          }
+        }
 
         const avatarWrap = document.createElement("div");
         avatarWrap.className = "player-avatar-wrap";
@@ -2485,7 +2595,11 @@
         if (player.isCurrentTurn) {
           const clock = document.createElement("span");
           clock.className = "turn-clock";
-          clock.textContent = "0";
+          clock.hidden = (data?.round?.turnTimeoutSeconds ?? 0) === 0;
+          clock.textContent =
+            typeof data?.round?.turnRemainingSeconds === "number"
+              ? String(data.round.turnRemainingSeconds)
+              : "";
           avatarWrap.appendChild(clock);
         }
 

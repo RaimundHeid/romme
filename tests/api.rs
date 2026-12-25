@@ -1711,3 +1711,57 @@ async fn restoring_a_turn_reverts_table_and_rack_without_drawing_or_passing() {
         .collect::<Vec<_>>();
     assert!(rack_after.contains(&moved_tile.as_str()));
 }
+
+#[tokio::test]
+async fn admin_can_configure_turn_timeout_within_bounds() {
+    let app = test_app();
+    let (_, initial) = request_json(&app, Method::GET, "/api/admin/session", None).await;
+    assert_eq!(initial["turnTimeoutSeconds"], 0);
+
+    // Reject values above 300.
+    let (status, error) = request_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "turnTimeoutSeconds": 301 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalidTurnTimeout");
+
+    // Accept valid values in 0..=300.
+    let (status, updated) = request_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "turnTimeoutSeconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["turnTimeoutSeconds"], 60);
+
+    let session = start_session(&app).await;
+    let session_id = session["id"].as_str().unwrap().to_owned();
+    let ada = register_player(&app, &session_id, "Ada").await;
+    register_player(&app, &session_id, "Grace").await;
+    start_round(&app).await;
+
+    let (status, state) = player_state(&app, &session_id, ada).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["round"]["turnTimeoutSeconds"], 60);
+    assert!(
+        state["round"]["turnRemainingSeconds"].as_u64().unwrap() <= 60
+            && state["round"]["turnRemainingSeconds"].as_u64().unwrap() > 0
+    );
+
+    // Disable timeout again.
+    let (status, disabled) = request_json(
+        &app,
+        Method::PUT,
+        "/api/admin/settings",
+        Some(json!({ "turnTimeoutSeconds": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(disabled["turnTimeoutSeconds"], 0);
+}

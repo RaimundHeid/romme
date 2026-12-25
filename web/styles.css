@@ -3587,6 +3587,48 @@ a {
    Admin — round launch and hand counts
    -------------------------------------------------------------------------- */
 
+.timeout-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f2f7fb;
+}
+
+.timeout-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.timeout-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.timeout-input {
+  width: 92px;
+  min-height: 38px;
+  padding: 6px 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeout-save {
+  min-height: 38px;
+  padding: 6px 14px;
+  font-size: 12px;
+}
+
+.timeout-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .round-panel {
   display: flex;
   align-items: center;
@@ -3893,6 +3935,31 @@ a {
   opacity: 0.7;
 }
 
+.player-card.is-current.is-flashing .game-avatar {
+  animation: avatar-turn-flash 1s ease-in-out infinite;
+}
+
+@keyframes avatar-turn-flash {
+  0%, 100% {
+    opacity: 1;
+    filter: brightness(1.06);
+    box-shadow:
+      0 0 0 4px rgba(246, 207, 116, 0.28),
+      0 0 28px rgba(246, 207, 116, 0.42),
+      inset 0 0 0 4px rgba(3, 20, 41, 0.16),
+      0 8px 20px rgba(0, 0, 0, 0.3);
+  }
+  50% {
+    opacity: 0.55;
+    filter: brightness(0.85);
+    box-shadow:
+      0 0 0 2px rgba(246, 207, 116, 0.08),
+      0 0 10px rgba(246, 207, 116, 0.12),
+      inset 0 0 0 4px rgba(3, 20, 41, 0.16),
+      0 8px 20px rgba(0, 0, 0, 0.3);
+  }
+}
+
 .turn-clock {
   position: absolute;
   inset: 0;
@@ -3908,6 +3975,14 @@ a {
   line-height: 1;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(2px);
+}
+
+.turn-clock[hidden] {
+  display: none;
+}
+
+.turn-clock.is-warning {
+  color: #ff4d5e;
 }
 
 .player-card.is-self .turn-clock {

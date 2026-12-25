@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use qrcode::render::svg;
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,7 @@ const ADMIN_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 const NEXT_ROUND_WINDOW: Duration = Duration::from_secs(30);
+const MAX_TURN_TIMEOUT_SECONDS: u64 = 300;
 const MAX_LOGIN_FAILURES: u32 = 5;
 const MAX_PASSWORD_CHARS: usize = 512;
 
@@ -192,6 +193,8 @@ impl AppState {
 struct ServerState {
     /// Romme has exactly one live session. Starting a new session replaces it.
     session: Option<Session>,
+    /// Optional per-turn timeout in seconds (0 disables the timeout; max 300).
+    turn_timeout_seconds: u64,
 }
 
 impl ServerState {
@@ -1346,6 +1349,53 @@ impl Session {
         Some(next_player)
     }
 
+    /// Expire the current player's turn if a timeout (> 0s) is configured and
+    /// has elapsed. If the table layout is currently valid, end the turn as if
+    /// the player pressed Check; otherwise restore the turn-start state, draw
+    /// one tile from the pool when available, and pass the turn.
+    fn maybe_expire_turn(&mut self, timeout_seconds: u64) -> bool {
+        if timeout_seconds == 0 {
+            return false;
+        }
+        let Some((current_player_id, turn_started_at)) = self
+            .round
+            .as_ref()
+            .filter(|round| round.winner_id.is_none())
+            .map(|round| (round.current_player_id, round.turn_started_at))
+        else {
+            return false;
+        };
+
+        let elapsed = SystemTime::now()
+            .duration_since(turn_started_at)
+            .unwrap_or_default();
+        if elapsed < Duration::from_secs(timeout_seconds) {
+            return false;
+        }
+
+        self.expire_turn(current_player_id);
+        true
+    }
+
+    fn expire_turn(&mut self, player_id: Uuid) {
+        let table_valid = self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.table.iter().all(|set| validate_set(set).is_some()));
+
+        if table_valid
+            && let Ok(result) = self.check_turn(player_id)
+            && result.valid
+        {
+            return;
+        }
+
+        let _ = self.restore_turn_start(player_id);
+        self.clear_wrong_order();
+        let _ = self.draw_pool_tile(player_id);
+        let _ = self.advance_turn();
+    }
+
     fn view(&self, base_url: &str) -> SessionView {
         SessionView {
             id: self.id,
@@ -1777,10 +1827,32 @@ struct AdminRoundView {
     winner_gain: i64,
 }
 
+fn remaining_turn_seconds(started_at: SystemTime, timeout_seconds: u64) -> Option<u64> {
+    if timeout_seconds == 0 {
+        return None;
+    }
+    let deadline = started_at + Duration::from_secs(timeout_seconds);
+    let remaining = deadline
+        .duration_since(SystemTime::now())
+        .unwrap_or_default();
+    if remaining.is_zero() {
+        Some(0)
+    } else {
+        Some(remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0))
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AdminSessionResponse {
     session: Option<SessionView>,
+    turn_timeout_seconds: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminSettingsRequest {
+    turn_timeout_seconds: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1856,6 +1928,8 @@ struct PlayerRoundView {
     current_player_name: String,
     turn_started_at: u64,
     turn_elapsed_seconds: u64,
+    turn_timeout_seconds: u64,
+    turn_remaining_seconds: Option<u64>,
     pool_tile_count: usize,
     is_current_player: bool,
     is_participant: bool,
@@ -2058,6 +2132,7 @@ impl IntoResponse for ApiError {
 pub fn app(state: AppState) -> Router {
     let protected_admin = Router::new()
         .route("/api/admin/session", get(admin_session).post(start_session))
+        .route("/api/admin/settings", put(update_admin_settings))
         .route("/api/admin/session/qr.svg", get(session_qr))
         .route(
             "/api/admin/session/players/{player_id}",
@@ -2255,8 +2330,10 @@ async fn admin_session(
 ) -> Json<AdminSessionResponse> {
     let base_url = state.base_url(&headers);
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     if let Some(session) = server.session.as_mut() {
         session.maybe_start_next_round(Instant::now());
+        session.maybe_expire_turn(timeout);
     }
 
     Json(AdminSessionResponse {
@@ -2264,7 +2341,45 @@ async fn admin_session(
             .session
             .as_ref()
             .map(|session| session.view(&base_url)),
+        turn_timeout_seconds: timeout,
     })
+}
+
+async fn update_admin_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<AdminSettingsRequest>,
+) -> Result<Json<AdminSessionResponse>, ApiError> {
+    if payload.turn_timeout_seconds > MAX_TURN_TIMEOUT_SECONDS {
+        return Err(
+            ApiError::bad_request("Turn timeout must be between 0 and 300 seconds.")
+                .with_code("invalidTurnTimeout"),
+        );
+    }
+
+    let base_url = state.base_url(&headers);
+    let mut server = state.inner.write().await;
+    let changed = server.turn_timeout_seconds != payload.turn_timeout_seconds;
+    server.turn_timeout_seconds = payload.turn_timeout_seconds;
+    let timeout = server.turn_timeout_seconds;
+
+    if let Some(session) = server.session.as_mut() {
+        session.maybe_start_next_round(Instant::now());
+        if changed
+            && let Some(round) = session.round.as_mut()
+            && round.winner_id.is_none()
+        {
+            round.turn_started_at = SystemTime::now();
+        }
+    }
+
+    Ok(Json(AdminSessionResponse {
+        session: server
+            .session
+            .as_ref()
+            .map(|session| session.view(&base_url)),
+        turn_timeout_seconds: timeout,
+    }))
 }
 
 /// Starts a new, empty session. Romme keeps a single session, so an existing
@@ -2395,6 +2510,7 @@ async fn player_state(
     Query(query): Query<PlayerStateQuery>,
 ) -> Result<Json<PlayerStateResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2411,7 +2527,12 @@ async fn player_state(
         );
     }
     session.maybe_start_next_round(Instant::now());
-    Ok(Json(player_state_response(session, query.player_id)?))
+    session.maybe_expire_turn(timeout);
+    Ok(Json(player_state_response(
+        session,
+        query.player_id,
+        timeout,
+    )?))
 }
 
 async fn start_player_session(
@@ -2419,6 +2540,7 @@ async fn start_player_session(
     Json(payload): Json<PlayerStartRequest>,
 ) -> Result<Json<PlayerStateResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2428,7 +2550,11 @@ async fn start_player_session(
         })?;
 
     session.mark_start(payload.player_id)?;
-    Ok(Json(player_state_response(session, payload.player_id)?))
+    Ok(Json(player_state_response(
+        session,
+        payload.player_id,
+        timeout,
+    )?))
 }
 
 async fn leave_player_session(
@@ -2457,6 +2583,7 @@ async fn leave_player_session(
 fn player_state_response(
     session: &Session,
     player_id: Uuid,
+    turn_timeout_seconds: u64,
 ) -> Result<PlayerStateResponse, ApiError> {
     let player = session.player(player_id).ok_or_else(|| {
         ApiError::not_found("This player is no longer registered for this session.")
@@ -2520,6 +2647,12 @@ fn player_state_response(
             } else {
                 elapsed_seconds(round.turn_started_at)
             },
+            turn_timeout_seconds,
+            turn_remaining_seconds: if finished {
+                None
+            } else {
+                remaining_turn_seconds(round.turn_started_at, turn_timeout_seconds)
+            },
             pool_tile_count: round.pool.len(),
             is_current_player,
             is_participant,
@@ -2571,6 +2704,7 @@ async fn next_round(
     Json(payload): Json<PlayerNextRoundRequest>,
 ) -> Result<Json<PlayerStateResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2580,7 +2714,11 @@ async fn next_round(
         })?;
 
     session.mark_next_round(payload.player_id)?;
-    Ok(Json(player_state_response(session, payload.player_id)?))
+    Ok(Json(player_state_response(
+        session,
+        payload.player_id,
+        timeout,
+    )?))
 }
 
 async fn join_current_round(
@@ -2588,6 +2726,7 @@ async fn join_current_round(
     Json(payload): Json<PlayerJoinRoundRequest>,
 ) -> Result<Json<PlayerStateResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2597,7 +2736,11 @@ async fn join_current_round(
         })?;
 
     session.join_current_round(payload.player_id)?;
-    Ok(Json(player_state_response(session, payload.player_id)?))
+    Ok(Json(player_state_response(
+        session,
+        payload.player_id,
+        timeout,
+    )?))
 }
 
 async fn move_tiles(
@@ -2605,6 +2748,7 @@ async fn move_tiles(
     Json(payload): Json<MoveTilesRequest>,
 ) -> Result<Json<PlayerStateResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2613,9 +2757,14 @@ async fn move_tiles(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
+    session.maybe_expire_turn(timeout);
     session.apply_move(payload.player_id, payload.table, payload.rack)?;
 
-    Ok(Json(player_state_response(session, payload.player_id)?))
+    Ok(Json(player_state_response(
+        session,
+        payload.player_id,
+        timeout,
+    )?))
 }
 
 async fn check_turn(
@@ -2623,6 +2772,7 @@ async fn check_turn(
     Json(payload): Json<CheckTurnRequest>,
 ) -> Result<Json<CheckTurnResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2631,8 +2781,9 @@ async fn check_turn(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
+    session.maybe_expire_turn(timeout);
     let result = session.check_turn(payload.player_id)?;
-    let state = player_state_response(session, payload.player_id)?;
+    let state = player_state_response(session, payload.player_id, timeout)?;
 
     Ok(Json(CheckTurnResponse {
         valid: result.valid,
@@ -2649,6 +2800,7 @@ async fn draw_tile(
     Json(payload): Json<DrawTileRequest>,
 ) -> Result<Json<DrawTileResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2657,8 +2809,9 @@ async fn draw_tile(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
+    session.maybe_expire_turn(timeout);
     let drawn_tile = session.draw_tile(payload.player_id)?;
-    let state = player_state_response(session, payload.player_id)?;
+    let state = player_state_response(session, payload.player_id, timeout)?;
 
     Ok(Json(DrawTileResponse { drawn_tile, state }))
 }
@@ -2668,6 +2821,7 @@ async fn restore_turn(
     Json(payload): Json<RestoreTurnRequest>,
 ) -> Result<Json<RestoreTurnResponse>, ApiError> {
     let mut server = state.inner.write().await;
+    let timeout = server.turn_timeout_seconds;
     let session = server
         .session
         .as_mut()
@@ -2676,8 +2830,9 @@ async fn restore_turn(
             ApiError::not_found("This session is no longer active.").with_code("sessionEnded")
         })?;
 
+    session.maybe_expire_turn(timeout);
     session.restore_turn(payload.player_id)?;
-    let state = player_state_response(session, payload.player_id)?;
+    let state = player_state_response(session, payload.player_id, timeout)?;
 
     Ok(Json(RestoreTurnResponse { state }))
 }
@@ -3024,7 +3179,7 @@ mod tests {
         assert!(session.round.as_ref().unwrap().wrong_order_pending);
         assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
         assert_eq!(
-            player_state_response(&session, player_a)
+            player_state_response(&session, player_a, 0)
                 .unwrap()
                 .round
                 .unwrap()
@@ -3320,6 +3475,7 @@ mod tests {
         session.last_activity = Instant::now() - Duration::from_secs(4 * 60 * 60 + 1);
         let mut server = ServerState {
             session: Some(session),
+            turn_timeout_seconds: 0,
         };
         server.expire_idle_session(Instant::now());
         assert!(server.session.is_none());
@@ -3327,6 +3483,7 @@ mod tests {
         let (session, _, _) = test_session(Vec::new(), Vec::new(), Vec::new());
         let mut server = ServerState {
             session: Some(session),
+            turn_timeout_seconds: 0,
         };
         server.expire_idle_session(Instant::now());
         assert!(server.session.is_some());
@@ -3399,7 +3556,7 @@ mod tests {
         let player_c = add_test_player(&mut session, "Linus");
         session.finish_round(player_a);
 
-        let state = player_state_response(&session, player_a).unwrap();
+        let state = player_state_response(&session, player_a, 0).unwrap();
         let next = state.next_round.unwrap();
         assert_eq!(next.votes, 0);
         assert_eq!(next.player_count, 3);
@@ -3408,20 +3565,20 @@ mod tests {
         assert!(state.round.as_ref().unwrap().is_participant);
 
         session.mark_next_round(player_a).unwrap();
-        let state = player_state_response(&session, player_a).unwrap();
+        let state = player_state_response(&session, player_a, 0).unwrap();
         let next = state.next_round.unwrap();
         assert!(next.agreed);
         assert!(next.seconds_remaining.is_none());
 
         session.mark_next_round(player_b).unwrap();
-        let state = player_state_response(&session, player_c).unwrap();
+        let state = player_state_response(&session, player_c, 0).unwrap();
         assert!(state.next_round.unwrap().seconds_remaining.is_some());
 
         session.next_round_deadline = Some(Instant::now() - Duration::from_secs(1));
         session.maybe_start_next_round(Instant::now());
-        let state_a = player_state_response(&session, player_a).unwrap();
-        let state_b = player_state_response(&session, player_b).unwrap();
-        let state_c = player_state_response(&session, player_c).unwrap();
+        let state_a = player_state_response(&session, player_a, 0).unwrap();
+        let state_b = player_state_response(&session, player_b, 0).unwrap();
+        let state_c = player_state_response(&session, player_c, 0).unwrap();
         assert!(state_a.round.as_ref().unwrap().is_participant);
         assert!(state_b.round.as_ref().unwrap().is_participant);
         assert!(!state_c.round.as_ref().unwrap().is_participant);
@@ -3522,7 +3679,7 @@ mod tests {
         assert_eq!(session.player(player_a).unwrap().score, 60);
         assert_eq!(session.player(player_b).unwrap().score, -30);
 
-        let view = player_state_response(&session, player_a).unwrap();
+        let view = player_state_response(&session, player_a, 0).unwrap();
         let round_view = view.round.unwrap();
         assert!(round_view.finished);
         assert_eq!(round_view.winner_name.as_deref(), Some("Ada"));
@@ -3674,6 +3831,81 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["5r", "6r"]
         );
+    }
+
+    #[test]
+    fn turn_timeout_with_valid_table_ends_turn_like_check() {
+        let rack_a = vec![
+            number("10r", TileColor::Red, 10),
+            number("11r", TileColor::Red, 11),
+            number("12r", TileColor::Red, 12),
+        ];
+        let pool = vec![number("1b", TileColor::Blue, 1)];
+        let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
+        session.round.as_mut().unwrap().pool = pool;
+
+        session
+            .apply_move(
+                player_a,
+                vec![vec!["10r".to_owned(), "11r".to_owned(), "12r".to_owned()]],
+                Vec::new(),
+            )
+            .unwrap();
+        session.round.as_mut().unwrap().turn_started_at =
+            SystemTime::now() - Duration::from_secs(31);
+
+        // Timeout 0 never expires.
+        assert!(!session.maybe_expire_turn(0));
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_a);
+
+        // Timeout 30 expires and checks the valid table (wins round because rack is empty).
+        assert!(session.maybe_expire_turn(30));
+        assert_eq!(session.round.as_ref().unwrap().winner_id, Some(player_a));
+        assert_eq!(session.round.as_ref().unwrap().pool.len(), 1);
+        assert_ne!(player_a, player_b);
+    }
+
+    #[test]
+    fn turn_timeout_with_invalid_table_restores_draws_and_passes() {
+        let rack_a = vec![
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ];
+        let pool = vec![number("9b", TileColor::Blue, 9)];
+        let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
+        session.round.as_mut().unwrap().pool = pool;
+
+        session
+            .apply_move(player_a, vec![vec!["5r".to_owned()]], vec!["6r".to_owned()])
+            .unwrap();
+        session.round.as_mut().unwrap().turn_started_at =
+            SystemTime::now() - Duration::from_secs(15);
+
+        assert!(session.maybe_expire_turn(10));
+        assert!(session.round.as_ref().unwrap().table.is_empty());
+        assert!(session.round.as_ref().unwrap().pool.is_empty());
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 3);
+    }
+
+    #[test]
+    fn turn_timeout_with_invalid_table_and_empty_pool_just_passes() {
+        let rack_a = vec![
+            number("5r", TileColor::Red, 5),
+            number("6r", TileColor::Red, 6),
+        ];
+        let (mut session, player_a, player_b) = test_session(rack_a, Vec::new(), Vec::new());
+
+        session
+            .apply_move(player_a, vec![vec!["5r".to_owned()]], vec!["6r".to_owned()])
+            .unwrap();
+        session.round.as_mut().unwrap().turn_started_at =
+            SystemTime::now() - Duration::from_secs(15);
+
+        assert!(session.maybe_expire_turn(10));
+        assert!(session.round.as_ref().unwrap().table.is_empty());
+        assert_eq!(session.round.as_ref().unwrap().current_player_id, player_b);
+        assert_eq!(session.player(player_a).unwrap().rack.len(), 2);
     }
 
     #[test]

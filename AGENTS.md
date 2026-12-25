@@ -134,8 +134,9 @@ a Joker left on a rack counts as 30 points.
 - The player game screen stacks all registered players' avatars directly on top of each
   other at the lower left, with a small vertical gap and the player's own avatar at the
   bottom. Each player sees only their own rack; other players expose only their name,
-  score, and tile count. The player whose turn it is has a clock in the centre of their
-  avatar. There are no time limits, so the clock counts seconds upward.
+  score, and tile count. The player whose turn it is flashes their avatar (1 Hz) when
+  no turn timeout is configured (`0`s), or displays a countdown clock inside the avatar
+  when a timeout (`1–300`s) is active (white above 10s, red at 10s or less).
 - The sort buttons sit at the bottom between the player's own avatar and the rack. The
   rack itself is a compact black two-row tray to the right of the sort buttons and left
   of the check control. Tiles stack compactly from the upper left; the upper row is
@@ -198,8 +199,12 @@ a Joker left on a rack counts as 30 points.
   counts 30. The result is shown as a round-summary popup above the rack (inside the
   table column), so player cards, rack, sort buttons, pool, draw, and check controls are
   not covered. Player cards display the updated scores.
-- Time limits during a turn are not implemented. The random turn order and next-round
-  starter position are retained for subsequent rounds.
+- The administrator can configure a per-turn timeout from `0` to `300` seconds
+  (default `0`, no timeout) via `PUT /api/admin/settings`. When the remaining time hits
+  `0`, a valid table ends the turn as if Check was pressed; otherwise the turn-start
+  state is restored, one tile is drawn from the pool if available, and the turn passes.
+  The random turn order and next-round starter position are retained for subsequent
+  rounds.
 
 ### Step four — session lifetime and dynamic participation (done)
 
@@ -251,8 +256,9 @@ The following describes the finished player interface so later steps stay consis
 - When it is a player's turn, the player can move a tile from their personal rack to the
   table or reorder the tiles on the table. The player is free to move all tiles during
   their turn.
-- A player's turn is indicated by a running clock in the centre of their avatar. There
-  are no time limits; the clock counts seconds upward.
+- A player's turn is indicated by a 1 Hz flashing avatar when no timeout is set
+  (`0`s), or a countdown clock inside the avatar when a timeout (`1–300`s) is active
+  (white above 10s, red at 10s or less).
 - When it is a player's turn, the button to the right of the rack shows a green check
   sign. The player presses it when they are done moving tiles in the current turn.
 - When the check button is pressed and the state on the table is not compliant with the
