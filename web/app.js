@@ -2579,7 +2579,7 @@
         if (player.isCurrentTurn) {
           card.classList.add("is-current");
           if ((data?.round?.turnTimeoutSeconds ?? 0) === 0) {
-            card.classList.add("is-flashing");
+            card.classList.add("is-pulsing");
           }
         }
 

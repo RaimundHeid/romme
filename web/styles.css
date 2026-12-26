@@ -3871,14 +3871,30 @@ a {
   position: relative;
   width: 66px;
   height: 66px;
+  transition:
+    width 220ms ease,
+    height 220ms ease;
 }
 
-.player-card.is-self .player-avatar-wrap {
-  width: 78px;
-  height: 78px;
+.player-card.is-current .player-avatar-wrap {
+  width: 80px;
+  height: 80px;
+}
+
+.player-card.is-current.is-pulsing .player-avatar-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgba(246, 207, 116, 0.72);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  animation: avatar-turn-ring 1.5s linear infinite;
 }
 
 .game-avatar {
+  position: relative;
+  z-index: 1;
   display: grid;
   width: 100%;
   height: 100%;
@@ -3895,10 +3911,11 @@ a {
   box-shadow:
     inset 0 0 0 4px rgba(3, 20, 41, 0.16),
     0 8px 20px rgba(0, 0, 0, 0.3);
+  transition: font-size 220ms ease;
 }
 
-.player-card.is-self .game-avatar {
-  font-size: 27px;
+.player-card.is-current .game-avatar {
+  font-size: 28px;
 }
 
 .avatar-tone-0 {
@@ -3935,34 +3952,45 @@ a {
   opacity: 0.7;
 }
 
-.player-card.is-current.is-flashing .game-avatar {
-  animation: avatar-turn-flash 1s ease-in-out infinite;
+.player-card.is-current.is-pulsing .game-avatar {
+  animation: avatar-turn-pulse 1.5s ease-in-out infinite;
+  will-change: transform, box-shadow;
 }
 
-@keyframes avatar-turn-flash {
+@keyframes avatar-turn-pulse {
   0%, 100% {
-    opacity: 1;
-    filter: brightness(1.06);
+    transform: scale(0.97);
     box-shadow:
-      0 0 0 4px rgba(246, 207, 116, 0.28),
-      0 0 28px rgba(246, 207, 116, 0.42),
+      0 0 0 2px rgba(246, 207, 116, 0.22),
+      0 0 16px rgba(246, 207, 116, 0.24),
       inset 0 0 0 4px rgba(3, 20, 41, 0.16),
       0 8px 20px rgba(0, 0, 0, 0.3);
   }
   50% {
-    opacity: 0.55;
-    filter: brightness(0.85);
+    transform: scale(1.06);
     box-shadow:
-      0 0 0 2px rgba(246, 207, 116, 0.08),
-      0 0 10px rgba(246, 207, 116, 0.12),
+      0 0 0 6px rgba(246, 207, 116, 0.32),
+      0 0 28px rgba(246, 207, 116, 0.48),
       inset 0 0 0 4px rgba(3, 20, 41, 0.16),
-      0 8px 20px rgba(0, 0, 0, 0.3);
+      0 10px 24px rgba(0, 0, 0, 0.34);
+  }
+}
+
+@keyframes avatar-turn-ring {
+  0% {
+    transform: scale(0.98);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.36);
+    opacity: 0;
   }
 }
 
 .turn-clock {
   position: absolute;
   inset: 0;
+  z-index: 2;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -3985,7 +4013,7 @@ a {
   color: #ff4d5e;
 }
 
-.player-card.is-self .turn-clock {
+.player-card.is-current .turn-clock {
   font-size: 26px;
 }
 
@@ -4851,17 +4879,17 @@ a {
     height: 56px;
   }
 
-  .player-card.is-self .player-avatar-wrap {
-    width: 66px;
-    height: 66px;
+  .player-card.is-current .player-avatar-wrap {
+    width: 68px;
+    height: 68px;
   }
 
   .game-avatar {
     font-size: 19px;
   }
 
-  .player-card.is-self .game-avatar {
-    font-size: 22px;
+  .player-card.is-current .game-avatar {
+    font-size: 23px;
   }
 
   .sort-button {
@@ -4914,9 +4942,9 @@ a {
     height: 46px;
   }
 
-  .player-card.is-self .player-avatar-wrap {
-    width: 54px;
-    height: 54px;
+  .player-card.is-current .player-avatar-wrap {
+    width: 56px;
+    height: 56px;
   }
 
   .game-avatar {
@@ -4927,7 +4955,7 @@ a {
       0 6px 12px rgba(0, 0, 0, 0.3);
   }
 
-  .player-card.is-self .game-avatar {
+  .player-card.is-current .game-avatar {
     font-size: 18px;
   }
 
@@ -4935,7 +4963,7 @@ a {
     font-size: 16px;
   }
 
-  .player-card.is-self .turn-clock {
+  .player-card.is-current .turn-clock {
     font-size: 18px;
   }
 
@@ -5126,9 +5154,9 @@ a {
     height: 50px;
   }
 
-  .player-card.is-self .player-avatar-wrap {
-    width: 58px;
-    height: 58px;
+  .player-card.is-current .player-avatar-wrap {
+    width: 60px;
+    height: 60px;
   }
 
   .sort-button {
