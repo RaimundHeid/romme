@@ -26,7 +26,7 @@ const I18N_JS: &str = include_str!("../web/i18n.js");
 const FAVICON_SVG: &str = include_str!("../web/favicon.svg");
 
 const MAX_NAME_CHARS: usize = 80;
-const MAX_PLAYERS: usize = 7;
+const MAX_PLAYERS: usize = 6;
 
 const DEFAULT_ADMIN_PASSWORD: &str = "Pb96wMZj";
 const ADMIN_COOKIE_NAME: &str = "romme_admin";
@@ -323,7 +323,7 @@ impl Session {
         Ok(false)
     }
 
-    /// Deal 14 tiles to every registered player. Romme supports two to seven
+    /// Deal 14 tiles to every registered player. Romme supports two to six
     /// players per round. A shuffled turn order is created before the first
     /// round and kept for later rounds and every turn.
     fn start_round(&mut self) -> Result<(), ApiError> {
@@ -335,8 +335,9 @@ impl Session {
         }
 
         if !(2..=MAX_PLAYERS).contains(&self.players.len()) {
-            return Err(ApiError::bad_request("A round needs two to seven players.")
-                .with_code("playerCount"));
+            return Err(
+                ApiError::bad_request("A round needs two to six players.").with_code("playerCount")
+            );
         }
         if self.start_votes.len() != self.players.len() {
             return Err(ApiError::conflict(
@@ -2906,7 +2907,7 @@ async fn register_player(
 
     if session.players.len() >= MAX_PLAYERS {
         return Err(ApiError::conflict(
-            "This session already has seven players. A player must leave before another can join.",
+            "This session already has six players. A player must leave before another can join.",
         )
         .with_code("sessionFull"));
     }
